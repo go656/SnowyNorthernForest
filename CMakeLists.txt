@@ -20,3 +20,7 @@ target_link_libraries(SnowyNorthernForest PRIVATE
     dxgi
     d3dcompiler
 )
+
+if(MSVC)
+    target_compile_options(SnowyNorthernForest PRIVATE /utf-8)
+endif()
