@@ -1,0 +1,19 @@
+{
+  "file": "snowy-forest-heightmap.png",
+  "format": "16-bit grayscale PNG",
+  "width": 512,
+  "height": 384,
+  "world_size_m": [
+    120,
+    90
+  ],
+  "height_min_m": -5,
+  "height_max_m": 35,
+  "orientation": "image top = north (waterfall), image bottom = south (start), white = high, black = low",
+  "edit_notes": [
+    "Do not resize",
+    "Do not save as JPEG",
+    "Use grayscale brushes and blur/smooth",
+    "Keep a backup before large edits"
+  ]
+}
