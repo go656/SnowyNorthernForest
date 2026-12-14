@@ -172,14 +172,14 @@ float4 WaterfallPSMain(VSOutput input) : SV_TARGET {
     float across = abs(input.color.x);
     float fall = input.color.y;
     float streaks = sin(input.color.x * 18.0f + sin(fall * 6.0f - time * 2.0f) * 1.5f);
-    float foam = smoothstep(0.2f, 1.0f, streaks) * 0.35f;
+    float foam = smoothstep(0.2f, 1.0f, streaks) * 0.18f;
     float3 deep = float3(0.25f, 0.50f, 0.68f);
     float3 white = float3(0.92f, 0.97f, 1.0f);
-    float3 color = lerp(deep, white, 0.45f + foam + fall * 0.3f);
+    float3 color = lerp(deep, white, 0.62f + foam + fall * 0.25f);
     // Icicles cling to both edges; they shrink as the flow grows.
     float iceMix = smoothstep(0.55f, 0.95f, across) * (1.0f - 0.7f * flow);
     color = lerp(color, float3(0.85f, 0.92f, 0.98f), iceMix);
-    float alpha = (0.55f + 0.45f * flow) * smoothstep(1.0f, 0.75f, across);
+    float alpha = (0.85f + 0.15f * flow) * smoothstep(1.0f, 0.8f, across);
     alpha *= smoothstep(0.0f, 0.08f, fall) * 0.3f + 0.7f;
     return float4(color, saturate(alpha));
 }
@@ -580,7 +580,7 @@ bool BuildWaterfall() {
     // A curved sheet falling from the cliff gap into the river's north end.
     const int rows = 17;
     const int columns = 9;
-    const float halfWidth = 2.6f;
+    const float halfWidth = 4.2f;
     const float topHeight = g_riverStart.y + 13.0f;
     const float bottomHeight = g_riverStart.y + 0.2f;
     std::vector<Vertex> vertices;
