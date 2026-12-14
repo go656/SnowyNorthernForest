@@ -66,6 +66,12 @@ ComPtr<ID3D11Buffer> g_structureIndexBuffer;
 UINT g_structureIndexCount = 0;
 XMFLOAT3 g_bridgeCentre{0.0f, 0.0f, 0.0f};
 XMFLOAT3 g_deckPosition{0.0f, 0.0f, 0.0f};
+ComPtr<ID3D11Buffer> g_wheelVertexBuffer;
+ComPtr<ID3D11Buffer> g_wheelIndexBuffer;
+UINT g_wheelIndexCount = 0;
+XMFLOAT3 g_wheelPosition{0.0f, 0.0f, 0.0f};
+float g_wheelAngle = 0.0f;
+float g_flow = 0.25f;  // 0..1, rises as sluice gates open
 std::vector<float> g_heights;
 int g_heightmapWidth = 0;
 int g_heightmapHeight = 0;
@@ -1029,6 +1035,20 @@ bool BuildStructures() {
     addBox({g_deckPosition.x, deckY + 1.05f, g_deckPosition.z + 2.4f},
            {6.6f, 0.12f, 0.12f}, darkWood);
 
+    // Waterwheel supports beside the bridge, in a narrow side channel.
+    g_wheelPosition = {riverX - 9.5f, bridgeY + 1.6f, bridgeZ + 4.5f};
+    for (float side : {-0.9f, 0.9f}) {
+        addBox({g_wheelPosition.x + side, g_wheelPosition.y - 1.8f, g_wheelPosition.z},
+               {0.35f, 4.2f, 0.35f}, darkWood);
+    }
+    addBox({g_wheelPosition.x, g_wheelPosition.y, g_wheelPosition.z},
+           {2.4f, 0.35f, 0.35f}, darkWood);
+    // Channel walls guiding water to the wheel.
+    addBox({g_wheelPosition.x - 1.6f, g_wheelPosition.y - 2.6f, g_wheelPosition.z + 2.0f},
+           {0.3f, 1.2f, 7.0f}, wood);
+    addBox({g_wheelPosition.x + 1.6f, g_wheelPosition.y - 2.6f, g_wheelPosition.z + 2.0f},
+           {0.3f, 1.2f, 7.0f}, wood);
+
     // Ancient tree: thick trunk and broad layered foliage with snow.
     float treeX = g_deckPosition.x + 4.5f;
     float treeZ = g_deckPosition.z + 1.5f;
@@ -1079,6 +1099,81 @@ bool BuildStructures() {
     D3D11_SUBRESOURCE_DATA indexData{};
     indexData.pSysMem = indices.data();
     return SUCCEEDED(g_device->CreateBuffer(&indexDesc, &indexData, &g_structureIndexBuffer));
+}
+
+
+bool BuildWaterwheel() {
+    std::vector<Vertex> vertices;
+    std::vector<uint32_t> indices;
+    auto addBox = [&](XMFLOAT3 centre, XMFLOAT3 size, XMFLOAT3 color, float angleX) {
+        XMMATRIX transform = XMMatrixRotationX(angleX);
+        const XMFLOAT3 corners[8] = {
+            {-0.5f, -0.5f, -0.5f}, {0.5f, -0.5f, -0.5f},
+            {0.5f, 0.5f, -0.5f},   {-0.5f, 0.5f, -0.5f},
+            {-0.5f, -0.5f, 0.5f},  {0.5f, -0.5f, 0.5f},
+            {0.5f, 0.5f, 0.5f},    {-0.5f, 0.5f, 0.5f}};
+        const int faces[6][4] = {{0, 1, 2, 3}, {5, 4, 7, 6}, {4, 0, 3, 7},
+                                 {1, 5, 6, 2}, {3, 2, 6, 7}, {4, 5, 1, 0}};
+        const XMFLOAT3 normals[6] = {{0, 0, -1}, {0, 0, 1}, {-1, 0, 0},
+                                     {1, 0, 0},  {0, 1, 0}, {0, -1, 0}};
+        for (int face = 0; face < 6; ++face) {
+            uint32_t base = static_cast<uint32_t>(vertices.size());
+            XMVECTOR normal = XMVector3TransformNormal(XMLoadFloat3(&normals[face]), transform);
+            XMFLOAT3 n;
+            XMStoreFloat3(&n, XMVector3Normalize(normal));
+            for (int corner = 0; corner < 4; ++corner) {
+                XMFLOAT3 local = corners[faces[face][corner]];
+                XMFLOAT3 point{centre.x + local.x * size.x,
+                               centre.y + local.y * size.y,
+                               centre.z + local.z * size.z};
+                XMVECTOR transformed = XMVector3TransformCoord(XMLoadFloat3(&point), transform);
+                Vertex vertex{};
+                XMStoreFloat3(&vertex.position, transformed);
+                vertex.normal = n;
+                vertex.color = color;
+                vertices.push_back(vertex);
+            }
+            indices.insert(indices.end(), {base, base + 2, base + 1, base, base + 3, base + 2});
+        }
+    };
+    XMFLOAT3 wood{0.45f, 0.32f, 0.20f};
+    XMFLOAT3 darkWood{0.32f, 0.22f, 0.14f};
+    XMFLOAT3 snow{0.88f, 0.92f, 0.97f};
+    // Two rims, spokes, and paddles. The wheel turns around the X axis,
+    // with its disc parallel to the flow.
+    const int spokes = 8;
+    const float radius = 2.3f;
+    for (float side : {-0.75f, 0.75f}) {
+        for (int i = 0; i < spokes; ++i) {
+            float angle = 6.2831853f * i / spokes;
+            addBox({side, std::cos(angle) * radius, std::sin(angle) * radius},
+                   {0.22f, 0.30f, 1.85f}, wood, -angle);
+            addBox({side, std::cos(angle) * radius * 0.5f, std::sin(angle) * radius * 0.5f},
+                   {0.18f, radius, 0.18f}, darkWood, -angle);
+        }
+    }
+    for (int i = 0; i < spokes; ++i) {
+        float angle = 6.2831853f * i / spokes;
+        addBox({0.0f, std::cos(angle) * radius, std::sin(angle) * radius},
+               {1.7f, 0.14f, 0.85f}, i % 2 ? wood : darkWood, -angle);
+        addBox({0.0f, std::cos(angle) * (radius + 0.12f), std::sin(angle) * (radius + 0.12f)},
+               {1.7f, 0.10f, 0.5f}, snow, -angle);
+    }
+    g_wheelIndexCount = static_cast<UINT>(indices.size());
+    D3D11_BUFFER_DESC vertexDesc{};
+    vertexDesc.ByteWidth = static_cast<UINT>(vertices.size() * sizeof(Vertex));
+    vertexDesc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+    D3D11_SUBRESOURCE_DATA vertexData{};
+    vertexData.pSysMem = vertices.data();
+    if (FAILED(g_device->CreateBuffer(&vertexDesc, &vertexData, &g_wheelVertexBuffer))) {
+        return false;
+    }
+    D3D11_BUFFER_DESC indexDesc{};
+    indexDesc.ByteWidth = static_cast<UINT>(indices.size() * sizeof(uint32_t));
+    indexDesc.BindFlags = D3D11_BIND_INDEX_BUFFER;
+    D3D11_SUBRESOURCE_DATA indexData{};
+    indexData.pSysMem = indices.data();
+    return SUCCEEDED(g_device->CreateBuffer(&indexDesc, &indexData, &g_wheelIndexBuffer));
 }
 
 bool BuildWaterfall() {
@@ -1284,7 +1379,7 @@ void Render() {
     // Low morning sun from the east.
     XMVECTOR sun = XMVector3Normalize(XMVectorSet(0.8f, 0.35f, 0.2f, 0.0f));
     XMStoreFloat4(&constants.lightDirection, sun);
-    constants.params = {g_elapsedTime, 0.25f, 1.0f, 0.0f};
+    constants.params = {g_elapsedTime, g_flow, 1.0f, 0.0f};
     constants.cameraPosition = {g_cameraPosition.x, g_cameraPosition.y, g_cameraPosition.z, 1.0f};
 
     D3D11_MAPPED_SUBRESOURCE mapped{};
@@ -1317,6 +1412,25 @@ void Render() {
                                   &offset);
     g_context->IASetIndexBuffer(g_structureIndexBuffer.Get(), DXGI_FORMAT_R32_UINT, 0);
     g_context->DrawIndexed(g_structureIndexCount, 0, 0);
+
+    // Waterwheel: rotates around its axle as the flow drives it.
+    constants.world = XMMatrixRotationX(g_wheelAngle)
+                      * XMMatrixTranslation(g_wheelPosition.x, g_wheelPosition.y,
+                                            g_wheelPosition.z);
+    if (SUCCEEDED(g_context->Map(g_constantBuffer.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0,
+                                 &mapped))) {
+        memcpy(mapped.pData, &constants, sizeof(constants));
+        g_context->Unmap(g_constantBuffer.Get(), 0);
+    }
+    g_context->IASetVertexBuffers(0, 1, g_wheelVertexBuffer.GetAddressOf(), &stride, &offset);
+    g_context->IASetIndexBuffer(g_wheelIndexBuffer.Get(), DXGI_FORMAT_R32_UINT, 0);
+    g_context->DrawIndexed(g_wheelIndexCount, 0, 0);
+    constants.world = XMMatrixIdentity();
+    if (SUCCEEDED(g_context->Map(g_constantBuffer.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0,
+                                 &mapped))) {
+        memcpy(mapped.pData, &constants, sizeof(constants));
+        g_context->Unmap(g_constantBuffer.Get(), 0);
+    }
 
     // Player: same shaders, moved by its world matrix.
     constants.world = XMMatrixRotationY(g_playerYaw)
@@ -1392,6 +1506,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
         failure = L"プレイヤーの作成に失敗しました。";
     } else if (!BuildStructures()) {
         failure = L"橋と展望デッキの作成に失敗しました。";
+    } else if (!BuildWaterwheel()) {
+        failure = L"水車の作成に失敗しました。";
     } else if (!BuildWaterfall()) {
         failure = L"滝の作成に失敗しました。";
     } else if (!CompileShaders()) {
@@ -1426,6 +1542,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
                               static_cast<float>(frequency.QuadPart);
             previous = now;
             g_elapsedTime += deltaTime;
+            g_wheelAngle += deltaTime * (0.05f + g_flow * 1.2f);
             UpdateCamera(std::min(deltaTime, 0.05f));
             Render();
         }
