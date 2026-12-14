@@ -464,7 +464,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
     RegisterClassW(&windowClass);
 
     HWND hwnd = CreateWindowExW(0, kWindowClassName, kWindowTitle, WS_OVERLAPPEDWINDOW,
-                                CW_USEDEFAULT, CW_USEDEFAULT, 1280, 720,
+                                CW_USEDEFAULT, CW_USEDEFAULT, g_windowWidth, g_windowHeight,
                                 nullptr, nullptr, instance, nullptr);
     if (hwnd == nullptr) {
         return 1;
