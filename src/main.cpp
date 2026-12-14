@@ -872,8 +872,8 @@ bool BuildRocks() {
                 XMFLOAT3 b = points[ring * segments + next];
                 XMFLOAT3 c = points[(ring + 1) * segments + seg];
                 XMFLOAT3 d = points[(ring + 1) * segments + next];
-                addTriangle(a, c, b);
-                addTriangle(b, c, d);
+                addTriangle(a, b, c);
+                addTriangle(b, d, c);
             }
         }
     };
