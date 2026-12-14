@@ -48,6 +48,7 @@ int g_heightmapWidth = 0;
 int g_heightmapHeight = 0;
 float g_elapsedTime = 0.0f;
 bool g_fresnelEnabled = true;
+std::string g_shaderError;
 ComPtr<ID3D11Buffer> g_constantBuffer;
 ComPtr<ID3D11VertexShader> g_vertexShader;
 ComPtr<ID3D11PixelShader> g_pixelShader;
@@ -86,13 +87,13 @@ struct VSInput {
     float3 position : POSITION;
     float3 normal   : NORMAL;
     float3 color    : COLOR;
-    float3 worldPosition : TEXCOORD0;
 };
 
 struct VSOutput {
     float4 position : SV_POSITION;
     float3 normal   : NORMAL;
     float3 color    : COLOR;
+    float3 worldPosition : TEXCOORD0;
 };
 
 VSOutput VSMain(VSInput input) {
@@ -504,11 +505,19 @@ bool CompileShaders() {
     HRESULT hr = D3DCompile(kShaderSource, strlen(kShaderSource), nullptr, nullptr, nullptr,
                             "VSMain", "vs_5_0", 0, 0, &vsBlob, &errors);
     if (FAILED(hr)) {
+        if (errors) {
+            g_shaderError.assign(static_cast<const char*>(errors->GetBufferPointer()),
+                                 errors->GetBufferSize());
+        }
         return false;
     }
     hr = D3DCompile(kShaderSource, strlen(kShaderSource), nullptr, nullptr, nullptr,
                     "PSMain", "ps_5_0", 0, 0, &psBlob, &errors);
     if (FAILED(hr)) {
+        if (errors) {
+            g_shaderError.assign(static_cast<const char*>(errors->GetBufferPointer()),
+                                 errors->GetBufferSize());
+        }
         return false;
     }
     if (FAILED(g_device->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(),
@@ -523,6 +532,10 @@ bool CompileShaders() {
     hr = D3DCompile(kShaderSource, strlen(kShaderSource), nullptr, nullptr, nullptr,
                     "WaterPSMain", "ps_5_0", 0, 0, &waterBlob, &errors);
     if (FAILED(hr)) {
+        if (errors) {
+            g_shaderError.assign(static_cast<const char*>(errors->GetBufferPointer()),
+                                 errors->GetBufferSize());
+        }
         return false;
     }
     if (FAILED(g_device->CreatePixelShader(waterBlob->GetBufferPointer(),
@@ -660,7 +673,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
         failure = L"シェーダーのコンパイルに失敗しました。";
     }
     if (failure != nullptr) {
-        MessageBoxW(hwnd, failure, kWindowTitle, MB_OK | MB_ICONERROR);
+        if (!g_shaderError.empty()) {
+            MessageBoxA(hwnd, g_shaderError.c_str(), "Shader compile error",
+                        MB_OK | MB_ICONERROR);
+        } else {
+            MessageBoxW(hwnd, failure, kWindowTitle, MB_OK | MB_ICONERROR);
+        }
         return 1;
     }
 
