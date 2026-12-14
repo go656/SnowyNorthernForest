@@ -648,9 +648,18 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
     if (hwnd == nullptr) {
         return 1;
     }
-    if (!InitializeDirectX(hwnd) || !BuildTerrain() || !BuildRiver() || !CompileShaders()) {
-        MessageBoxW(hwnd, L"初期化に失敗しました。ハイトマップの場所を確認してください。",
-                    kWindowTitle, MB_OK | MB_ICONERROR);
+    const wchar_t* failure = nullptr;
+    if (!InitializeDirectX(hwnd)) {
+        failure = L"DirectXの初期化に失敗しました。";
+    } else if (!BuildTerrain()) {
+        failure = L"地形の作成に失敗しました。ハイトマップの場所を確認してください。";
+    } else if (!BuildRiver()) {
+        failure = L"川の作成に失敗しました。";
+    } else if (!CompileShaders()) {
+        failure = L"シェーダーのコンパイルに失敗しました。";
+    }
+    if (failure != nullptr) {
+        MessageBoxW(hwnd, failure, kWindowTitle, MB_OK | MB_ICONERROR);
         return 1;
     }
 
