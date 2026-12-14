@@ -48,7 +48,6 @@ std::vector<float> g_heights;
 int g_heightmapWidth = 0;
 int g_heightmapHeight = 0;
 float g_elapsedTime = 0.0f;
-bool g_fresnelEnabled = true;
 std::string g_shaderError;
 ComPtr<ID3D11Buffer> g_constantBuffer;
 ComPtr<ID3D11VertexShader> g_vertexShader;
@@ -144,7 +143,7 @@ float4 WaterPSMain(VSOutput input) : SV_TARGET {
     float iceMix = smoothstep(0.55f, 0.95f, across) * (1.0f - 0.6f * flow);
     color = lerp(color, ice, iceMix);
     float alpha = lerp(0.82f, 0.96f, iceMix);
-    if (params.z > 0.5f) {
+    {
         // Fresnel reflection: grazing angles mirror the sky,
         // looking straight down shows the riverbed.
         float3 normal = normalize(float3(
@@ -584,12 +583,6 @@ bool CompileShaders() {
 }
 
 void UpdateCamera(float deltaTime) {
-    static bool fresnelKeyWasDown = false;
-    bool fresnelKeyDown = (GetAsyncKeyState('F') & 0x8000) != 0;
-    if (fresnelKeyDown && !fresnelKeyWasDown) {
-        g_fresnelEnabled = !g_fresnelEnabled;
-    }
-    fresnelKeyWasDown = fresnelKeyDown;
     const float lookSpeed = 1.6f;
     if (GetAsyncKeyState(VK_LEFT) & 0x8000) g_yaw -= lookSpeed * deltaTime;
     if (GetAsyncKeyState(VK_RIGHT) & 0x8000) g_yaw += lookSpeed * deltaTime;
@@ -640,7 +633,7 @@ void Render() {
     // Low morning sun from the east.
     XMVECTOR sun = XMVector3Normalize(XMVectorSet(0.8f, 0.35f, 0.2f, 0.0f));
     XMStoreFloat4(&constants.lightDirection, sun);
-    constants.params = {g_elapsedTime, 0.25f, g_fresnelEnabled ? 1.0f : 0.0f, 0.0f};
+    constants.params = {g_elapsedTime, 0.25f, 1.0f, 0.0f};
     constants.cameraPosition = {g_cameraPosition.x, g_cameraPosition.y, g_cameraPosition.z, 1.0f};
 
     D3D11_MAPPED_SUBRESOURCE mapped{};
