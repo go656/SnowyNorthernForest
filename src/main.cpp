@@ -581,7 +581,14 @@ bool BuildWaterfall() {
     const int rows = 17;
     const int columns = 9;
     const float halfWidth = 4.2f;
-    const float topHeight = g_riverStart.y + 13.0f;
+    // Match the top to the cliff lip: sample the terrain just north of the gap.
+    auto terrainHeightAt = [](float worldX, float worldZ) {
+        int px = static_cast<int>((worldX / kWorldWidth + 0.5f) * (g_heightmapWidth - 1));
+        int py = static_cast<int>((0.5f - worldZ / kWorldDepth) * (g_heightmapHeight - 1));
+        return SampleHeight(g_heights, g_heightmapWidth, g_heightmapHeight, px, py);
+    };
+    float lipHeight = terrainHeightAt(g_riverStart.x, g_riverStart.z + 4.0f);
+    const float topHeight = std::max(lipHeight, g_riverStart.y + 4.0f);
     const float bottomHeight = g_riverStart.y + 0.2f;
     std::vector<Vertex> vertices;
     for (int row = 0; row < rows; ++row) {
