@@ -56,6 +56,11 @@ UINT g_treeIndexCount = 0;
 ComPtr<ID3D11Buffer> g_rockVertexBuffer;
 ComPtr<ID3D11Buffer> g_rockIndexBuffer;
 UINT g_rockIndexCount = 0;
+ComPtr<ID3D11Buffer> g_playerVertexBuffer;
+ComPtr<ID3D11Buffer> g_playerIndexBuffer;
+UINT g_playerIndexCount = 0;
+XMFLOAT3 g_playerPosition{-32.0f, 0.0f, -34.0f};
+float g_playerYaw = 0.35f;
 std::vector<float> g_heights;
 int g_heightmapWidth = 0;
 int g_heightmapHeight = 0;
@@ -81,6 +86,7 @@ struct Vertex {
 };
 
 struct ConstantBuffer {
+    XMMATRIX world;
     XMMATRIX worldViewProjection;
     XMFLOAT4 lightDirection;  // xyz: direction toward the sun
     XMFLOAT4 params;          // x: elapsed time, y: flow amount (0..1), z: fresnel on/off
@@ -89,6 +95,7 @@ struct ConstantBuffer {
 
 const char* kShaderSource = R"(
 cbuffer Constants : register(b0) {
+    row_major float4x4 world;
     row_major float4x4 worldViewProjection;
     float4 lightDirection;
     float4 params;
@@ -110,10 +117,11 @@ struct VSOutput {
 
 VSOutput VSMain(VSInput input) {
     VSOutput output;
-    output.position = mul(float4(input.position, 1.0f), worldViewProjection);
+    float4 worldPos = mul(float4(input.position, 1.0f), world);
+    output.position = mul(worldPos, worldViewProjection);
     output.normal = input.normal;
     output.color = input.color;
-    output.worldPosition = input.position;
+    output.worldPosition = worldPos.xyz;
     return output;
 }
 
@@ -587,6 +595,110 @@ bool BuildRiver() {
 
 
 
+float TerrainHeightAt(float worldX, float worldZ) {
+    int px = static_cast<int>((worldX / kWorldWidth + 0.5f) * (g_heightmapWidth - 1));
+    int py = static_cast<int>((0.5f - worldZ / kWorldDepth) * (g_heightmapHeight - 1));
+    return SampleHeight(g_heights, g_heightmapWidth, g_heightmapHeight, px, py);
+}
+
+bool BuildPlayer() {
+    std::vector<Vertex> vertices;
+    std::vector<uint32_t> indices;
+    const int segments = 10;
+    auto addCone = [&](float baseY, float radius, float height, XMFLOAT3 color) {
+        uint32_t base = static_cast<uint32_t>(vertices.size());
+        for (int i = 0; i < segments; ++i) {
+            float angle = 6.2831853f * i / segments;
+            Vertex vertex{};
+            vertex.position = {std::cos(angle) * radius, baseY, std::sin(angle) * radius};
+            vertex.normal = {std::cos(angle) * 0.7f, 0.7f, std::sin(angle) * 0.7f};
+            vertex.color = color;
+            vertices.push_back(vertex);
+        }
+        Vertex apex{};
+        apex.position = {0.0f, baseY + height, 0.0f};
+        apex.normal = {0.0f, 1.0f, 0.0f};
+        apex.color = color;
+        vertices.push_back(apex);
+        for (int i = 0; i < segments; ++i) {
+            indices.insert(indices.end(),
+                           {base + static_cast<uint32_t>(i),
+                            base + static_cast<uint32_t>((i + 1) % segments),
+                            base + static_cast<uint32_t>(segments)});
+        }
+    };
+    auto addCylinder = [&](float baseY, float radius, float height, XMFLOAT3 color) {
+        uint32_t base = static_cast<uint32_t>(vertices.size());
+        for (int ring = 0; ring < 2; ++ring) {
+            for (int i = 0; i < segments; ++i) {
+                float angle = 6.2831853f * i / segments;
+                Vertex vertex{};
+                vertex.position = {std::cos(angle) * radius, baseY + ring * height,
+                                   std::sin(angle) * radius};
+                vertex.normal = {std::cos(angle), 0.0f, std::sin(angle)};
+                vertex.color = color;
+                vertices.push_back(vertex);
+            }
+        }
+        for (int i = 0; i < segments; ++i) {
+            uint32_t a = base + i;
+            uint32_t b = base + (i + 1) % segments;
+            uint32_t c = a + segments;
+            uint32_t d = b + segments;
+            indices.insert(indices.end(), {a, c, b, b, c, d});
+        }
+    };
+    auto addSphere = [&](float centreY, float radius, XMFLOAT3 color) {
+        const int rings = 6;
+        uint32_t base = static_cast<uint32_t>(vertices.size());
+        for (int ring = 0; ring <= rings; ++ring) {
+            float phi = 3.14159265f * ring / rings;
+            for (int i = 0; i < segments; ++i) {
+                float theta = 6.2831853f * i / segments;
+                XMFLOAT3 normal{std::sin(phi) * std::cos(theta), std::cos(phi),
+                                std::sin(phi) * std::sin(theta)};
+                Vertex vertex{};
+                vertex.position = {normal.x * radius, centreY + normal.y * radius,
+                                   normal.z * radius};
+                vertex.normal = normal;
+                vertex.color = color;
+                vertices.push_back(vertex);
+            }
+        }
+        for (int ring = 0; ring < rings; ++ring) {
+            for (int i = 0; i < segments; ++i) {
+                uint32_t a = base + ring * segments + i;
+                uint32_t b = base + ring * segments + (i + 1) % segments;
+                uint32_t c = a + segments;
+                uint32_t d = b + segments;
+                indices.insert(indices.end(), {a, c, b, b, c, d});
+            }
+        }
+    };
+    // Coat, red scarf, head, and hat. Facing +Z.
+    addCone(0.0f, 0.42f, 1.15f, {0.20f, 0.32f, 0.48f});
+    addCylinder(1.08f, 0.30f, 0.22f, {0.78f, 0.16f, 0.16f});
+    addSphere(1.52f, 0.30f, {0.92f, 0.76f, 0.62f});
+    addCylinder(1.72f, 0.42f, 0.06f, {0.35f, 0.22f, 0.14f});
+    addCone(1.76f, 0.30f, 0.34f, {0.42f, 0.27f, 0.17f});
+    g_playerIndexCount = static_cast<UINT>(indices.size());
+
+    D3D11_BUFFER_DESC vertexDesc{};
+    vertexDesc.ByteWidth = static_cast<UINT>(vertices.size() * sizeof(Vertex));
+    vertexDesc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+    D3D11_SUBRESOURCE_DATA vertexData{};
+    vertexData.pSysMem = vertices.data();
+    if (FAILED(g_device->CreateBuffer(&vertexDesc, &vertexData, &g_playerVertexBuffer))) {
+        return false;
+    }
+    D3D11_BUFFER_DESC indexDesc{};
+    indexDesc.ByteWidth = static_cast<UINT>(indices.size() * sizeof(uint32_t));
+    indexDesc.BindFlags = D3D11_BIND_INDEX_BUFFER;
+    D3D11_SUBRESOURCE_DATA indexData{};
+    indexData.pSysMem = indices.data();
+    return SUCCEEDED(g_device->CreateBuffer(&indexDesc, &indexData, &g_playerIndexBuffer));
+}
+
 bool BuildTrees() {
     auto terrainHeightAt = [](float worldX, float worldZ) {
         int px = static_cast<int>((worldX / kWorldWidth + 0.5f) * (g_heightmapWidth - 1));
@@ -958,24 +1070,34 @@ void UpdateCamera(float deltaTime) {
     if (GetAsyncKeyState(VK_RIGHT) & 0x8000) g_yaw += lookSpeed * deltaTime;
     if (GetAsyncKeyState(VK_UP) & 0x8000) g_pitch += lookSpeed * deltaTime;
     if (GetAsyncKeyState(VK_DOWN) & 0x8000) g_pitch -= lookSpeed * deltaTime;
-    g_pitch = std::clamp(g_pitch, -1.4f, 1.4f);
+    g_pitch = std::clamp(g_pitch, -0.15f, 0.9f);
 
-    float speed = (GetAsyncKeyState(VK_SHIFT) & 0x8000) ? 40.0f : 14.0f;
-    XMVECTOR forward = XMVectorSet(sinf(g_yaw) * cosf(g_pitch), sinf(g_pitch),
-                                   cosf(g_yaw) * cosf(g_pitch), 0.0f);
-    XMVECTOR right = XMVectorSet(cosf(g_yaw), 0.0f, -sinf(g_yaw), 0.0f);
-    XMVECTOR move = XMVectorZero();
-    if (GetAsyncKeyState('W') & 0x8000) move = XMVectorAdd(move, forward);
-    if (GetAsyncKeyState('S') & 0x8000) move = XMVectorSubtract(move, forward);
-    if (GetAsyncKeyState('D') & 0x8000) move = XMVectorAdd(move, right);
-    if (GetAsyncKeyState('A') & 0x8000) move = XMVectorSubtract(move, right);
-    if (GetAsyncKeyState('E') & 0x8000) move = XMVectorAdd(move, XMVectorSet(0, 1, 0, 0));
-    if (GetAsyncKeyState('Q') & 0x8000) move = XMVectorSubtract(move, XMVectorSet(0, 1, 0, 0));
-    if (XMVectorGetX(XMVector3LengthSq(move)) > 0.0f) {
-        move = XMVectorScale(XMVector3Normalize(move), speed * deltaTime);
-        XMVECTOR position = XMLoadFloat3(&g_cameraPosition);
-        XMStoreFloat3(&g_cameraPosition, XMVectorAdd(position, move));
+    float speed = (GetAsyncKeyState(VK_SHIFT) & 0x8000) ? 11.0f : 5.5f;
+    XMFLOAT2 forward{sinf(g_yaw), cosf(g_yaw)};
+    XMFLOAT2 right{cosf(g_yaw), -sinf(g_yaw)};
+    XMFLOAT2 move{0.0f, 0.0f};
+    if (GetAsyncKeyState('W') & 0x8000) { move.x += forward.x; move.y += forward.y; }
+    if (GetAsyncKeyState('S') & 0x8000) { move.x -= forward.x; move.y -= forward.y; }
+    if (GetAsyncKeyState('D') & 0x8000) { move.x += right.x; move.y += right.y; }
+    if (GetAsyncKeyState('A') & 0x8000) { move.x -= right.x; move.y -= right.y; }
+    float moveLength = std::sqrt(move.x * move.x + move.y * move.y);
+    if (moveLength > 0.0f) {
+        move.x /= moveLength;
+        move.y /= moveLength;
+        g_playerPosition.x = std::clamp(g_playerPosition.x + move.x * speed * deltaTime,
+                                        -58.0f, 58.0f);
+        g_playerPosition.z = std::clamp(g_playerPosition.z + move.y * speed * deltaTime,
+                                        -43.0f, 43.0f);
+        g_playerYaw = std::atan2(move.x, move.y);
     }
+    g_playerPosition.y = TerrainHeightAt(g_playerPosition.x, g_playerPosition.z);
+
+    // Third-person camera behind the player.
+    float distance = 11.0f;
+    g_cameraPosition = {
+        g_playerPosition.x - forward.x * distance,
+        g_playerPosition.y + 4.0f + g_pitch * 6.0f,
+        g_playerPosition.z - forward.y * distance};
 }
 
 void Render() {
@@ -992,14 +1114,15 @@ void Render() {
     g_context->OMSetRenderTargets(1, g_renderTargetView.GetAddressOf(), g_depthStencilView.Get());
 
     XMVECTOR eye = XMLoadFloat3(&g_cameraPosition);
-    XMVECTOR forward = XMVectorSet(sinf(g_yaw) * cosf(g_pitch), sinf(g_pitch),
-                                   cosf(g_yaw) * cosf(g_pitch), 0.0f);
-    XMMATRIX view = XMMatrixLookToLH(eye, forward, XMVectorSet(0, 1, 0, 0));
+    XMVECTOR target = XMVectorSet(g_playerPosition.x, g_playerPosition.y + 1.6f,
+                                  g_playerPosition.z, 1.0f);
+    XMMATRIX view = XMMatrixLookAtLH(eye, target, XMVectorSet(0, 1, 0, 0));
     float aspect = static_cast<float>(g_windowWidth) / std::max(1, g_windowHeight);
     XMMATRIX projection = XMMatrixPerspectiveFovLH(XMConvertToRadians(60.0f), aspect, 0.1f, 500.0f);
 
     ConstantBuffer constants{};
-    constants.worldViewProjection = XMMatrixIdentity() * view * projection;
+    constants.world = XMMatrixIdentity();
+    constants.worldViewProjection = view * projection;
     // Low morning sun from the east.
     XMVECTOR sun = XMVector3Normalize(XMVectorSet(0.8f, 0.35f, 0.2f, 0.0f));
     XMStoreFloat4(&constants.lightDirection, sun);
@@ -1031,6 +1154,25 @@ void Render() {
     g_context->IASetVertexBuffers(0, 1, g_rockVertexBuffer.GetAddressOf(), &stride, &offset);
     g_context->IASetIndexBuffer(g_rockIndexBuffer.Get(), DXGI_FORMAT_R32_UINT, 0);
     g_context->DrawIndexed(g_rockIndexCount, 0, 0);
+
+    // Player: same shaders, moved by its world matrix.
+    constants.world = XMMatrixRotationY(g_playerYaw)
+                      * XMMatrixTranslation(g_playerPosition.x, g_playerPosition.y,
+                                            g_playerPosition.z);
+    if (SUCCEEDED(g_context->Map(g_constantBuffer.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0,
+                                 &mapped))) {
+        memcpy(mapped.pData, &constants, sizeof(constants));
+        g_context->Unmap(g_constantBuffer.Get(), 0);
+    }
+    g_context->IASetVertexBuffers(0, 1, g_playerVertexBuffer.GetAddressOf(), &stride, &offset);
+    g_context->IASetIndexBuffer(g_playerIndexBuffer.Get(), DXGI_FORMAT_R32_UINT, 0);
+    g_context->DrawIndexed(g_playerIndexCount, 0, 0);
+    constants.world = XMMatrixIdentity();
+    if (SUCCEEDED(g_context->Map(g_constantBuffer.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0,
+                                 &mapped))) {
+        memcpy(mapped.pData, &constants, sizeof(constants));
+        g_context->Unmap(g_constantBuffer.Get(), 0);
+    }
 
     // River: transparent, drawn after the terrain.
     const float blendFactor[4] = {0.0f, 0.0f, 0.0f, 0.0f};
@@ -1083,6 +1225,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
         failure = L"木の作成に失敗しました。";
     } else if (!BuildRocks()) {
         failure = L"岩の作成に失敗しました。";
+    } else if (!BuildPlayer()) {
+        failure = L"プレイヤーの作成に失敗しました。";
     } else if (!BuildWaterfall()) {
         failure = L"滝の作成に失敗しました。";
     } else if (!CompileShaders()) {
