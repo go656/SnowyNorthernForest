@@ -1,49 +1,170 @@
-// SnowyNorthernForest - initial scaffold.
-// Opens a window and clears the screen with DirectX 11.
-// Next step: load the heightmap and draw the terrain.
+// SnowyNorthernForest
+// Loads the heightmap image, builds terrain, and lets the camera look around.
+// Controls: WASD move, Q/E down/up, arrow keys look, Shift fast.
 
 #include <windows.h>
 #include <d3d11.h>
+#include <d3dcompiler.h>
+#include <DirectXMath.h>
+#include <wincodec.h>
 #include <wrl/client.h>
 
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <string>
+#include <vector>
+
 using Microsoft::WRL::ComPtr;
+using namespace DirectX;
 
 namespace {
 
 constexpr wchar_t kWindowClassName[] = L"SnowyNorthernForestWindow";
 constexpr wchar_t kWindowTitle[] = L"Snowy Northern Forest";
 
+// Heightmap settings (assets/heightmap/snowy-forest-heightmap.json).
+constexpr float kWorldWidth = 120.0f;   // metres, west-east
+constexpr float kWorldDepth = 90.0f;    // metres, south-north
+constexpr float kMinHeight = -5.0f;
+constexpr float kMaxHeight = 35.0f;
+constexpr int kGridStep = 2;            // use every 2nd pixel: 256 x 192 vertices
+
 ComPtr<ID3D11Device> g_device;
 ComPtr<ID3D11DeviceContext> g_context;
 ComPtr<IDXGISwapChain> g_swapChain;
 ComPtr<ID3D11RenderTargetView> g_renderTargetView;
+ComPtr<ID3D11DepthStencilView> g_depthStencilView;
+ComPtr<ID3D11Buffer> g_vertexBuffer;
+ComPtr<ID3D11Buffer> g_indexBuffer;
+ComPtr<ID3D11Buffer> g_constantBuffer;
+ComPtr<ID3D11VertexShader> g_vertexShader;
+ComPtr<ID3D11PixelShader> g_pixelShader;
+ComPtr<ID3D11InputLayout> g_inputLayout;
+UINT g_indexCount = 0;
+int g_windowWidth = 1280;
+int g_windowHeight = 720;
+
+// Camera: start in the south-west, looking north toward the waterfall.
+XMFLOAT3 g_cameraPosition{-35.0f, 18.0f, 55.0f};
+float g_yaw = 0.35f;    // radians, 0 = looking toward -Z (north)
+float g_pitch = -0.18f;
+
+struct Vertex {
+    XMFLOAT3 position;
+    XMFLOAT3 normal;
+    XMFLOAT3 color;
+};
+
+struct ConstantBuffer {
+    XMMATRIX worldViewProjection;
+    XMFLOAT4 lightDirection;  // xyz: direction toward the sun
+};
+
+const char* kShaderSource = R"(
+cbuffer Constants : register(b0) {
+    row_major float4x4 worldViewProjection;
+    float4 lightDirection;
+};
+
+struct VSInput {
+    float3 position : POSITION;
+    float3 normal   : NORMAL;
+    float3 color    : COLOR;
+};
+
+struct VSOutput {
+    float4 position : SV_POSITION;
+    float3 normal   : NORMAL;
+    float3 color    : COLOR;
+};
+
+VSOutput VSMain(VSInput input) {
+    VSOutput output;
+    output.position = mul(float4(input.position, 1.0f), worldViewProjection);
+    output.normal = input.normal;
+    output.color = input.color;
+    return output;
+}
+
+float4 PSMain(VSOutput input) : SV_TARGET {
+    float3 normal = normalize(input.normal);
+    float diffuse = saturate(dot(normal, normalize(lightDirection.xyz)));
+    float ambient = 0.35f;
+    float3 lit = input.color * (ambient + 0.75f * diffuse);
+    // Snow shadows lean blue, sunlit snow stays warm white.
+    lit = lerp(lit * float3(0.75f, 0.85f, 1.1f), lit * float3(1.05f, 1.0f, 0.95f), diffuse);
+    return float4(lit, 1.0f);
+}
+)";
 
 LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
     if (message == WM_DESTROY) {
         PostQuitMessage(0);
         return 0;
     }
+    if (message == WM_SIZE && g_swapChain) {
+        g_windowWidth = LOWORD(lParam);
+        g_windowHeight = HIWORD(lParam);
+        g_renderTargetView.Reset();
+        g_depthStencilView.Reset();
+        if (SUCCEEDED(g_swapChain->ResizeBuffers(0, g_windowWidth, g_windowHeight,
+                                                 DXGI_FORMAT_UNKNOWN, 0))) {
+            ComPtr<ID3D11Texture2D> backBuffer;
+            if (SUCCEEDED(g_swapChain->GetBuffer(0, IID_PPV_ARGS(&backBuffer)))) {
+                g_device->CreateRenderTargetView(backBuffer.Get(), nullptr, &g_renderTargetView);
+            }
+            D3D11_TEXTURE2D_DESC depthDesc{};
+            depthDesc.Width = static_cast<UINT>(g_windowWidth);
+            depthDesc.Height = static_cast<UINT>(g_windowHeight);
+            depthDesc.MipLevels = 1;
+            depthDesc.ArraySize = 1;
+            depthDesc.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+            depthDesc.SampleDesc.Count = 1;
+            depthDesc.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+            ComPtr<ID3D11Texture2D> depthTexture;
+            if (SUCCEEDED(g_device->CreateTexture2D(&depthDesc, nullptr, &depthTexture))) {
+                g_device->CreateDepthStencilView(depthTexture.Get(), nullptr, &g_depthStencilView);
+            }
+        }
+        return 0;
+    }
     return DefWindowProcW(hwnd, message, wParam, lParam);
 }
 
-bool CreateRenderTargetView() {
+bool CreateViews() {
     ComPtr<ID3D11Texture2D> backBuffer;
-    HRESULT hr = g_swapChain->GetBuffer(0, IID_PPV_ARGS(&backBuffer));
-    if (FAILED(hr)) {
+    if (FAILED(g_swapChain->GetBuffer(0, IID_PPV_ARGS(&backBuffer)))) {
         return false;
     }
-    hr = g_device->CreateRenderTargetView(backBuffer.Get(), nullptr, &g_renderTargetView);
-    return SUCCEEDED(hr);
+    if (FAILED(g_device->CreateRenderTargetView(backBuffer.Get(), nullptr, &g_renderTargetView))) {
+        return false;
+    }
+    D3D11_TEXTURE2D_DESC depthDesc{};
+    depthDesc.Width = static_cast<UINT>(g_windowWidth);
+    depthDesc.Height = static_cast<UINT>(g_windowHeight);
+    depthDesc.MipLevels = 1;
+    depthDesc.ArraySize = 1;
+    depthDesc.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+    depthDesc.SampleDesc.Count = 1;
+    depthDesc.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+    ComPtr<ID3D11Texture2D> depthTexture;
+    if (FAILED(g_device->CreateTexture2D(&depthDesc, nullptr, &depthTexture))) {
+        return false;
+    }
+    return SUCCEEDED(g_device->CreateDepthStencilView(depthTexture.Get(), nullptr, &g_depthStencilView));
 }
 
 bool InitializeDirectX(HWND hwnd) {
     RECT rect{};
     GetClientRect(hwnd, &rect);
+    g_windowWidth = rect.right - rect.left;
+    g_windowHeight = rect.bottom - rect.top;
 
     DXGI_SWAP_CHAIN_DESC swapChainDesc{};
     swapChainDesc.BufferCount = 1;
-    swapChainDesc.BufferDesc.Width = static_cast<UINT>(rect.right - rect.left);
-    swapChainDesc.BufferDesc.Height = static_cast<UINT>(rect.bottom - rect.top);
+    swapChainDesc.BufferDesc.Width = static_cast<UINT>(g_windowWidth);
+    swapChainDesc.BufferDesc.Height = static_cast<UINT>(g_windowHeight);
     swapChainDesc.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
     swapChainDesc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
     swapChainDesc.OutputWindow = hwnd;
@@ -53,34 +174,287 @@ bool InitializeDirectX(HWND hwnd) {
 
     const D3D_FEATURE_LEVEL featureLevels[] = {D3D_FEATURE_LEVEL_11_0};
     HRESULT hr = D3D11CreateDeviceAndSwapChain(
-        nullptr,
-        D3D_DRIVER_TYPE_HARDWARE,
-        nullptr,
-        0,
-        featureLevels,
-        1,
-        D3D11_SDK_VERSION,
-        &swapChainDesc,
-        &g_swapChain,
-        &g_device,
-        nullptr,
-        &g_context);
+        nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, featureLevels, 1,
+        D3D11_SDK_VERSION, &swapChainDesc, &g_swapChain, &g_device, nullptr, &g_context);
     if (FAILED(hr)) {
         return false;
     }
-    return CreateRenderTargetView();
+    return CreateViews();
+}
+
+// Loads a 16-bit grayscale PNG with WIC. Returns heights in metres.
+bool LoadHeightmap(const wchar_t* path, std::vector<float>& heights, int& width, int& height) {
+    ComPtr<IWICImagingFactory> factory;
+    HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                  IID_PPV_ARGS(&factory));
+    if (FAILED(hr)) {
+        return false;
+    }
+    ComPtr<IWICBitmapDecoder> decoder;
+    hr = factory->CreateDecoderFromFilename(path, nullptr, GENERIC_READ,
+                                            WICDecodeMetadataCacheOnDemand, &decoder);
+    if (FAILED(hr)) {
+        return false;
+    }
+    ComPtr<IWICBitmapFrameDecode> frame;
+    if (FAILED(decoder->GetFrame(0, &frame))) {
+        return false;
+    }
+    UINT w = 0;
+    UINT h = 0;
+    frame->GetSize(&w, &h);
+    width = static_cast<int>(w);
+    height = static_cast<int>(h);
+
+    ComPtr<IWICFormatConverter> converter;
+    if (FAILED(factory->CreateFormatConverter(&converter))) {
+        return false;
+    }
+    hr = converter->Initialize(frame.Get(), GUID_WICPixelFormat16bppGray,
+                               WICBitmapDitherTypeNone, nullptr, 0.0,
+                               WICBitmapPaletteTypeCustom);
+    if (FAILED(hr)) {
+        return false;
+    }
+    std::vector<uint16_t> pixels(static_cast<size_t>(w) * h);
+    hr = converter->CopyPixels(nullptr, w * sizeof(uint16_t),
+                               static_cast<UINT>(pixels.size() * sizeof(uint16_t)),
+                               reinterpret_cast<BYTE*>(pixels.data()));
+    if (FAILED(hr)) {
+        return false;
+    }
+    heights.resize(pixels.size());
+    for (size_t i = 0; i < pixels.size(); ++i) {
+        float t = pixels[i] / 65535.0f;
+        heights[i] = kMinHeight + t * (kMaxHeight - kMinHeight);
+    }
+    return true;
+}
+
+float SampleHeight(const std::vector<float>& heights, int width, int height, int x, int y) {
+    x = std::clamp(x, 0, width - 1);
+    y = std::clamp(y, 0, height - 1);
+    return heights[static_cast<size_t>(y) * width + x];
+}
+
+bool BuildTerrain() {
+    std::vector<float> heights;
+    int width = 0;
+    int height = 0;
+    const wchar_t* candidates[] = {
+        L"assets/heightmap/snowy-forest-heightmap.png",
+        L"../assets/heightmap/snowy-forest-heightmap.png",
+        L"../../assets/heightmap/snowy-forest-heightmap.png",
+    };
+    bool loaded = false;
+    for (const wchar_t* path : candidates) {
+        if (LoadHeightmap(path, heights, width, height)) {
+            loaded = true;
+            break;
+        }
+    }
+    if (!loaded) {
+        return false;
+    }
+
+    const int cols = (width - 1) / kGridStep + 1;
+    const int rows = (height - 1) / kGridStep + 1;
+    std::vector<Vertex> vertices;
+    vertices.reserve(static_cast<size_t>(cols) * rows);
+
+    for (int row = 0; row < rows; ++row) {
+        for (int col = 0; col < cols; ++col) {
+            int px = col * kGridStep;
+            int py = row * kGridStep;
+            float h = SampleHeight(heights, width, height, px, py);
+            // Image top is north (-Z), image left is west (-X).
+            float x = -kWorldWidth * 0.5f + kWorldWidth * px / (width - 1);
+            float z = -kWorldDepth * 0.5f + kWorldDepth * py / (height - 1);
+
+            float dx = kWorldWidth * kGridStep / (width - 1);
+            float dz = kWorldDepth * kGridStep / (height - 1);
+            float hL = SampleHeight(heights, width, height, px - kGridStep, py);
+            float hR = SampleHeight(heights, width, height, px + kGridStep, py);
+            float hU = SampleHeight(heights, width, height, px, py - kGridStep);
+            float hD = SampleHeight(heights, width, height, px, py + kGridStep);
+            XMVECTOR normal = XMVector3Normalize(
+                XMVectorSet(-(hR - hL) / (2.0f * dx), 1.0f, -(hD - hU) / (2.0f * dz), 0.0f));
+
+            Vertex vertex{};
+            vertex.position = {x, h, z};
+            XMStoreFloat3(&vertex.normal, normal);
+
+            // Snow on gentle ground, dark rock on steep slopes, deep blue-green
+            // in the low valley.
+            float slope = 1.0f - XMVectorGetY(normal);
+            float rockMix = std::clamp((slope - 0.18f) / 0.35f, 0.0f, 1.0f);
+            XMFLOAT3 snow{0.92f, 0.95f, 1.0f};
+            XMFLOAT3 rock{0.28f, 0.30f, 0.33f};
+            XMFLOAT3 color{
+                snow.x + (rock.x - snow.x) * rockMix,
+                snow.y + (rock.y - snow.y) * rockMix,
+                snow.z + (rock.z - snow.z) * rockMix,
+            };
+            if (h < 1.0f) {
+                float valleyMix = std::clamp((1.0f - h) / 4.0f, 0.0f, 0.6f);
+                XMFLOAT3 valley{0.35f, 0.48f, 0.52f};
+                color.x += (valley.x - color.x) * valleyMix;
+                color.y += (valley.y - color.y) * valleyMix;
+                color.z += (valley.z - color.z) * valleyMix;
+            }
+            vertex.color = color;
+            vertices.push_back(vertex);
+        }
+    }
+
+    std::vector<uint32_t> indices;
+    indices.reserve(static_cast<size_t>(cols - 1) * (rows - 1) * 6);
+    for (int row = 0; row < rows - 1; ++row) {
+        for (int col = 0; col < cols - 1; ++col) {
+            uint32_t a = static_cast<uint32_t>(row * cols + col);
+            uint32_t b = a + 1;
+            uint32_t c = a + static_cast<uint32_t>(cols);
+            uint32_t d = c + 1;
+            indices.insert(indices.end(), {a, c, b, b, c, d});
+        }
+    }
+    g_indexCount = static_cast<UINT>(indices.size());
+
+    D3D11_BUFFER_DESC vertexDesc{};
+    vertexDesc.ByteWidth = static_cast<UINT>(vertices.size() * sizeof(Vertex));
+    vertexDesc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+    D3D11_SUBRESOURCE_DATA vertexData{};
+    vertexData.pSysMem = vertices.data();
+    if (FAILED(g_device->CreateBuffer(&vertexDesc, &vertexData, &g_vertexBuffer))) {
+        return false;
+    }
+
+    D3D11_BUFFER_DESC indexDesc{};
+    indexDesc.ByteWidth = static_cast<UINT>(indices.size() * sizeof(uint32_t));
+    indexDesc.BindFlags = D3D11_BIND_INDEX_BUFFER;
+    D3D11_SUBRESOURCE_DATA indexData{};
+    indexData.pSysMem = indices.data();
+    if (FAILED(g_device->CreateBuffer(&indexDesc, &indexData, &g_indexBuffer))) {
+        return false;
+    }
+
+    D3D11_BUFFER_DESC constantDesc{};
+    constantDesc.ByteWidth = sizeof(ConstantBuffer);
+    constantDesc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    constantDesc.Usage = D3D11_USAGE_DYNAMIC;
+    constantDesc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    return SUCCEEDED(g_device->CreateBuffer(&constantDesc, nullptr, &g_constantBuffer));
+}
+
+bool CompileShaders() {
+    ComPtr<ID3DBlob> vsBlob;
+    ComPtr<ID3DBlob> psBlob;
+    ComPtr<ID3DBlob> errors;
+    HRESULT hr = D3DCompile(kShaderSource, strlen(kShaderSource), nullptr, nullptr, nullptr,
+                            "VSMain", "vs_5_0", 0, 0, &vsBlob, &errors);
+    if (FAILED(hr)) {
+        return false;
+    }
+    hr = D3DCompile(kShaderSource, strlen(kShaderSource), nullptr, nullptr, nullptr,
+                    "PSMain", "ps_5_0", 0, 0, &psBlob, &errors);
+    if (FAILED(hr)) {
+        return false;
+    }
+    if (FAILED(g_device->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(),
+                                            nullptr, &g_vertexShader))) {
+        return false;
+    }
+    if (FAILED(g_device->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(),
+                                           nullptr, &g_pixelShader))) {
+        return false;
+    }
+    const D3D11_INPUT_ELEMENT_DESC layout[] = {
+        {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
+        {"NORMAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D11_INPUT_PER_VERTEX_DATA, 0},
+        {"COLOR", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 24, D3D11_INPUT_PER_VERTEX_DATA, 0},
+    };
+    return SUCCEEDED(g_device->CreateInputLayout(layout, 3, vsBlob->GetBufferPointer(),
+                                                 vsBlob->GetBufferSize(), &g_inputLayout));
+}
+
+void UpdateCamera(float deltaTime) {
+    const float lookSpeed = 1.6f;
+    if (GetAsyncKeyState(VK_LEFT) & 0x8000) g_yaw -= lookSpeed * deltaTime;
+    if (GetAsyncKeyState(VK_RIGHT) & 0x8000) g_yaw += lookSpeed * deltaTime;
+    if (GetAsyncKeyState(VK_UP) & 0x8000) g_pitch += lookSpeed * deltaTime;
+    if (GetAsyncKeyState(VK_DOWN) & 0x8000) g_pitch -= lookSpeed * deltaTime;
+    g_pitch = std::clamp(g_pitch, -1.4f, 1.4f);
+
+    float speed = (GetAsyncKeyState(VK_SHIFT) & 0x8000) ? 40.0f : 14.0f;
+    XMVECTOR forward = XMVectorSet(sinf(g_yaw) * cosf(g_pitch), sinf(g_pitch),
+                                   -cosf(g_yaw) * cosf(g_pitch), 0.0f);
+    XMVECTOR right = XMVectorSet(cosf(g_yaw), 0.0f, sinf(g_yaw), 0.0f);
+    XMVECTOR move = XMVectorZero();
+    if (GetAsyncKeyState('W') & 0x8000) move = XMVectorAdd(move, forward);
+    if (GetAsyncKeyState('S') & 0x8000) move = XMVectorSubtract(move, forward);
+    if (GetAsyncKeyState('D') & 0x8000) move = XMVectorAdd(move, right);
+    if (GetAsyncKeyState('A') & 0x8000) move = XMVectorSubtract(move, right);
+    if (GetAsyncKeyState('E') & 0x8000) move = XMVectorAdd(move, XMVectorSet(0, 1, 0, 0));
+    if (GetAsyncKeyState('Q') & 0x8000) move = XMVectorSubtract(move, XMVectorSet(0, 1, 0, 0));
+    if (XMVectorGetX(XMVector3LengthSq(move)) > 0.0f) {
+        move = XMVectorScale(XMVector3Normalize(move), speed * deltaTime);
+        XMVECTOR position = XMLoadFloat3(&g_cameraPosition);
+        XMStoreFloat3(&g_cameraPosition, XMVectorAdd(position, move));
+    }
 }
 
 void Render() {
-    // Deep blue-green, like the shadow side of the snowy forest.
-    const float clearColor[4] = {0.05f, 0.12f, 0.14f, 1.0f};
+    const float clearColor[4] = {0.62f, 0.74f, 0.86f, 1.0f};  // pale morning sky
     g_context->ClearRenderTargetView(g_renderTargetView.Get(), clearColor);
+    g_context->ClearDepthStencilView(g_depthStencilView.Get(),
+                                     D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.0f, 0);
+
+    D3D11_VIEWPORT viewport{};
+    viewport.Width = static_cast<float>(g_windowWidth);
+    viewport.Height = static_cast<float>(g_windowHeight);
+    viewport.MaxDepth = 1.0f;
+    g_context->RSSetViewports(1, &viewport);
+    g_context->OMSetRenderTargets(1, g_renderTargetView.GetAddressOf(), g_depthStencilView.Get());
+
+    XMVECTOR eye = XMLoadFloat3(&g_cameraPosition);
+    XMVECTOR forward = XMVectorSet(sinf(g_yaw) * cosf(g_pitch), sinf(g_pitch),
+                                   -cosf(g_yaw) * cosf(g_pitch), 0.0f);
+    XMMATRIX view = XMMatrixLookToLH(eye, forward, XMVectorSet(0, 1, 0, 0));
+    float aspect = static_cast<float>(g_windowWidth) / std::max(1, g_windowHeight);
+    XMMATRIX projection = XMMatrixPerspectiveFovLH(XMConvertToRadians(60.0f), aspect, 0.1f, 500.0f);
+
+    ConstantBuffer constants{};
+    constants.worldViewProjection = XMMatrixIdentity() * view * projection;
+    // Low morning sun from the east.
+    XMVECTOR sun = XMVector3Normalize(XMVectorSet(0.8f, 0.35f, -0.2f, 0.0f));
+    XMStoreFloat4(&constants.lightDirection, sun);
+
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (SUCCEEDED(g_context->Map(g_constantBuffer.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+        memcpy(mapped.pData, &constants, sizeof(constants));
+        g_context->Unmap(g_constantBuffer.Get(), 0);
+    }
+
+    UINT stride = sizeof(Vertex);
+    UINT offset = 0;
+    g_context->IASetInputLayout(g_inputLayout.Get());
+    g_context->IASetVertexBuffers(0, 1, g_vertexBuffer.GetAddressOf(), &stride, &offset);
+    g_context->IASetIndexBuffer(g_indexBuffer.Get(), DXGI_FORMAT_R32_UINT, 0);
+    g_context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    g_context->VSSetShader(g_vertexShader.Get(), nullptr, 0);
+    g_context->VSSetConstantBuffers(0, 1, g_constantBuffer.GetAddressOf());
+    g_context->PSSetShader(g_pixelShader.Get(), nullptr, 0);
+    g_context->PSSetConstantBuffers(0, 1, g_constantBuffer.GetAddressOf());
+    g_context->DrawIndexed(g_indexCount, 0, 0);
+
     g_swapChain->Present(1, 0);
 }
 
 }  // namespace
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+
     WNDCLASSW windowClass{};
     windowClass.lpfnWndProc = WindowProc;
     windowClass.hInstance = instance;
@@ -88,29 +462,24 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
     windowClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     RegisterClassW(&windowClass);
 
-    HWND hwnd = CreateWindowExW(
-        0,
-        kWindowClassName,
-        kWindowTitle,
-        WS_OVERLAPPEDWINDOW,
-        CW_USEDEFAULT,
-        CW_USEDEFAULT,
-        1280,
-        720,
-        nullptr,
-        nullptr,
-        instance,
-        nullptr);
+    HWND hwnd = CreateWindowExW(0, kWindowClassName, kWindowTitle, WS_OVERLAPPEDWINDOW,
+                                CW_USEDEFAULT, CW_USEDEFAULT, 1280, 720,
+                                nullptr, nullptr, instance, nullptr);
     if (hwnd == nullptr) {
         return 1;
     }
-
-    if (!InitializeDirectX(hwnd)) {
-        MessageBoxW(hwnd, L"DirectX 11の初期化に失敗しました。", kWindowTitle, MB_OK | MB_ICONERROR);
+    if (!InitializeDirectX(hwnd) || !BuildTerrain() || !CompileShaders()) {
+        MessageBoxW(hwnd, L"初期化に失敗しました。ハイトマップの場所を確認してください。",
+                    kWindowTitle, MB_OK | MB_ICONERROR);
         return 1;
     }
 
     ShowWindow(hwnd, showCommand);
+
+    LARGE_INTEGER frequency{};
+    LARGE_INTEGER previous{};
+    QueryPerformanceFrequency(&frequency);
+    QueryPerformanceCounter(&previous);
 
     MSG message{};
     while (message.message != WM_QUIT) {
@@ -118,8 +487,15 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
             TranslateMessage(&message);
             DispatchMessageW(&message);
         } else {
+            LARGE_INTEGER now{};
+            QueryPerformanceCounter(&now);
+            float deltaTime = static_cast<float>(now.QuadPart - previous.QuadPart) /
+                              static_cast<float>(frequency.QuadPart);
+            previous = now;
+            UpdateCamera(std::min(deltaTime, 0.05f));
             Render();
         }
     }
+    CoUninitialize();
     return 0;
 }

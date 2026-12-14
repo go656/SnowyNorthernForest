@@ -19,6 +19,8 @@ target_link_libraries(SnowyNorthernForest PRIVATE
     d3d11
     dxgi
     d3dcompiler
+    windowscodecs
+    ole32
 )
 
 if(MSVC)
@@ -38,3 +40,4 @@ add_custom_command(TARGET SnowyNorthernForest POST_BUILD
 set_target_properties(SnowyNorthernForest PROPERTIES
     VS_DEBUGGER_WORKING_DIRECTORY "$<TARGET_FILE_DIR:SnowyNorthernForest>"
 )
+
