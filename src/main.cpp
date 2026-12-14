@@ -53,6 +53,9 @@ std::vector<XMFLOAT2> g_riverCentre;
 ComPtr<ID3D11Buffer> g_treeVertexBuffer;
 ComPtr<ID3D11Buffer> g_treeIndexBuffer;
 UINT g_treeIndexCount = 0;
+ComPtr<ID3D11Buffer> g_rockVertexBuffer;
+ComPtr<ID3D11Buffer> g_rockIndexBuffer;
+UINT g_rockIndexCount = 0;
 std::vector<float> g_heights;
 int g_heightmapWidth = 0;
 int g_heightmapHeight = 0;
@@ -695,6 +698,119 @@ bool BuildTrees() {
     return SUCCEEDED(g_device->CreateBuffer(&indexDesc, &indexData, &g_treeIndexBuffer));
 }
 
+
+bool BuildRocks() {
+    auto terrainHeightAt = [](float worldX, float worldZ) {
+        int px = static_cast<int>((worldX / kWorldWidth + 0.5f) * (g_heightmapWidth - 1));
+        int py = static_cast<int>((0.5f - worldZ / kWorldDepth) * (g_heightmapHeight - 1));
+        return SampleHeight(g_heights, g_heightmapWidth, g_heightmapHeight, px, py);
+    };
+    uint32_t seed = 987654321u;
+    auto random01 = [&seed]() {
+        seed = seed * 1664525u + 1013904223u;
+        return static_cast<float>((seed >> 8) & 0xffff) / 65535.0f;
+    };
+
+    std::vector<Vertex> vertices;
+    std::vector<uint32_t> indices;
+    auto addRock = [&](float cx, float cy, float cz, float radius) {
+        // A jittered sphere, flattened, with flat facets and snow on top.
+        const int rings = 5;
+        const int segments = 7;
+        std::vector<XMFLOAT3> points;
+        for (int ring = 0; ring <= rings; ++ring) {
+            float phi = 3.14159265f * ring / rings;  // 0 top, pi bottom
+            for (int seg = 0; seg < segments; ++seg) {
+                float theta = 6.2831853f * seg / segments;
+                float jitter = 0.75f + random01() * 0.5f;
+                points.push_back({
+                    cx + std::sin(phi) * std::cos(theta) * radius * jitter,
+                    cy + std::cos(phi) * radius * 0.72f * jitter,
+                    cz + std::sin(phi) * std::sin(theta) * radius * jitter});
+            }
+        }
+        auto addTriangle = [&](XMFLOAT3 a, XMFLOAT3 b, XMFLOAT3 c) {
+            XMVECTOR ab = XMVectorSubtract(XMLoadFloat3(&b), XMLoadFloat3(&a));
+            XMVECTOR ac = XMVectorSubtract(XMLoadFloat3(&c), XMLoadFloat3(&a));
+            XMVECTOR normal = XMVector3Normalize(XMVector3Cross(ab, ac));
+            XMFLOAT3 n;
+            XMStoreFloat3(&n, normal);
+            float grey = 0.30f + random01() * 0.12f;
+            XMFLOAT3 rock{ grey, grey * 1.02f, grey * 1.10f };
+            XMFLOAT3 snow{0.88f, 0.92f, 0.97f};
+            float snowMix = std::clamp((n.y - 0.45f) / 0.4f, 0.0f, 1.0f);
+            XMFLOAT3 color{
+                rock.x + (snow.x - rock.x) * snowMix,
+                rock.y + (snow.y - rock.y) * snowMix,
+                rock.z + (snow.z - rock.z) * snowMix};
+            uint32_t base = static_cast<uint32_t>(vertices.size());
+            for (const XMFLOAT3& point : {a, b, c}) {
+                Vertex vertex{};
+                vertex.position = point;
+                vertex.normal = n;
+                vertex.color = color;
+                vertices.push_back(vertex);
+            }
+            indices.insert(indices.end(), {base, base + 1, base + 2});
+        };
+        for (int ring = 0; ring < rings; ++ring) {
+            for (int seg = 0; seg < segments; ++seg) {
+                int next = (seg + 1) % segments;
+                XMFLOAT3 a = points[ring * segments + seg];
+                XMFLOAT3 b = points[ring * segments + next];
+                XMFLOAT3 c = points[(ring + 1) * segments + seg];
+                XMFLOAT3 d = points[(ring + 1) * segments + next];
+                addTriangle(a, c, b);
+                addTriangle(b, c, d);
+            }
+        }
+    };
+
+    // Rounded rocks along the river banks.
+    for (int i = 0; i < 70; ++i) {
+        size_t index = static_cast<size_t>(random01() * (g_riverCentre.size() - 1));
+        float side = random01() < 0.5f ? -1.0f : 1.0f;
+        float x = g_riverCentre[index].x + side * (3.8f + random01() * 2.5f);
+        float z = g_riverCentre[index].y + (random01() - 0.5f) * 3.0f;
+        float radius = 0.35f + random01() * 0.9f;
+        addRock(x, terrainHeightAt(x, z) + radius * 0.25f, z, radius);
+    }
+    // Angular rocks below the north cliff and around the waterfall.
+    for (int i = 0; i < 35; ++i) {
+        float x = g_riverStart.x + (random01() - 0.5f) * 26.0f;
+        float z = g_riverStart.z - random01() * 10.0f;
+        float radius = 0.5f + random01() * 1.4f;
+        addRock(x, terrainHeightAt(x, z) + radius * 0.2f, z, radius);
+    }
+    // Half-buried rocks on the forest slopes.
+    for (int i = 0; i < 45; ++i) {
+        float x = -56.0f + random01() * 112.0f;
+        float z = -42.0f + random01() * 84.0f;
+        float y = terrainHeightAt(x, z);
+        if (y < 1.0f || y > 24.0f) {
+            continue;
+        }
+        float radius = 0.4f + random01() * 1.1f;
+        addRock(x, y + radius * 0.1f, z, radius);
+    }
+    g_rockIndexCount = static_cast<UINT>(indices.size());
+
+    D3D11_BUFFER_DESC vertexDesc{};
+    vertexDesc.ByteWidth = static_cast<UINT>(vertices.size() * sizeof(Vertex));
+    vertexDesc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+    D3D11_SUBRESOURCE_DATA vertexData{};
+    vertexData.pSysMem = vertices.data();
+    if (FAILED(g_device->CreateBuffer(&vertexDesc, &vertexData, &g_rockVertexBuffer))) {
+        return false;
+    }
+    D3D11_BUFFER_DESC indexDesc{};
+    indexDesc.ByteWidth = static_cast<UINT>(indices.size() * sizeof(uint32_t));
+    indexDesc.BindFlags = D3D11_BIND_INDEX_BUFFER;
+    D3D11_SUBRESOURCE_DATA indexData{};
+    indexData.pSysMem = indices.data();
+    return SUCCEEDED(g_device->CreateBuffer(&indexDesc, &indexData, &g_rockIndexBuffer));
+}
+
 bool BuildWaterfall() {
     // A curved sheet falling from the cliff gap into the river's north end.
     const int rows = 17;
@@ -912,6 +1028,9 @@ void Render() {
     g_context->IASetVertexBuffers(0, 1, g_treeVertexBuffer.GetAddressOf(), &stride, &offset);
     g_context->IASetIndexBuffer(g_treeIndexBuffer.Get(), DXGI_FORMAT_R32_UINT, 0);
     g_context->DrawIndexed(g_treeIndexCount, 0, 0);
+    g_context->IASetVertexBuffers(0, 1, g_rockVertexBuffer.GetAddressOf(), &stride, &offset);
+    g_context->IASetIndexBuffer(g_rockIndexBuffer.Get(), DXGI_FORMAT_R32_UINT, 0);
+    g_context->DrawIndexed(g_rockIndexCount, 0, 0);
 
     // River: transparent, drawn after the terrain.
     const float blendFactor[4] = {0.0f, 0.0f, 0.0f, 0.0f};
@@ -962,6 +1081,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
         failure = L"川の作成に失敗しました。";
     } else if (!BuildTrees()) {
         failure = L"木の作成に失敗しました。";
+    } else if (!BuildRocks()) {
+        failure = L"岩の作成に失敗しました。";
     } else if (!BuildWaterfall()) {
         failure = L"滝の作成に失敗しました。";
     } else if (!CompileShaders()) {
