@@ -37,6 +37,16 @@ ComPtr<ID3D11RenderTargetView> g_renderTargetView;
 ComPtr<ID3D11DepthStencilView> g_depthStencilView;
 ComPtr<ID3D11Buffer> g_vertexBuffer;
 ComPtr<ID3D11Buffer> g_indexBuffer;
+ComPtr<ID3D11Buffer> g_riverVertexBuffer;
+ComPtr<ID3D11Buffer> g_riverIndexBuffer;
+ComPtr<ID3D11PixelShader> g_waterPixelShader;
+ComPtr<ID3D11BlendState> g_waterBlendState;
+ComPtr<ID3D11DepthStencilState> g_waterDepthState;
+UINT g_riverIndexCount = 0;
+std::vector<float> g_heights;
+int g_heightmapWidth = 0;
+int g_heightmapHeight = 0;
+float g_elapsedTime = 0.0f;
 ComPtr<ID3D11Buffer> g_constantBuffer;
 ComPtr<ID3D11VertexShader> g_vertexShader;
 ComPtr<ID3D11PixelShader> g_pixelShader;
@@ -59,12 +69,14 @@ struct Vertex {
 struct ConstantBuffer {
     XMMATRIX worldViewProjection;
     XMFLOAT4 lightDirection;  // xyz: direction toward the sun
+    XMFLOAT4 params;          // x: elapsed time, y: flow amount (0..1)
 };
 
 const char* kShaderSource = R"(
 cbuffer Constants : register(b0) {
     row_major float4x4 worldViewProjection;
     float4 lightDirection;
+    float4 params;
 };
 
 struct VSInput {
@@ -95,6 +107,26 @@ float4 PSMain(VSOutput input) : SV_TARGET {
     // Snow shadows lean blue, sunlit snow stays warm white.
     lit = lerp(lit * float3(0.75f, 0.85f, 1.1f), lit * float3(1.05f, 1.0f, 0.95f), diffuse);
     return float4(lit, 1.0f);
+}
+
+float4 WaterPSMain(VSOutput input) : SV_TARGET {
+    // input.color.x: across the river (-1..1), input.color.y: along the river.
+    float time = params.x;
+    float flow = params.y;
+    float across = abs(input.color.x);
+    float stripes = sin(input.color.y * 2.2f + time * (1.5f + 4.0f * flow)
+                        + sin(input.color.x * 5.0f) * 0.6f);
+    float sparkle = smoothstep(0.75f, 1.0f, stripes);
+    float3 deep = float3(0.08f, 0.28f, 0.42f);
+    float3 shallow = float3(0.45f, 0.68f, 0.80f);
+    float3 ice = float3(0.85f, 0.92f, 0.98f);
+    float3 color = lerp(shallow, deep, 1.0f - across);
+    // Frozen edges: ice near the banks, open water in the middle.
+    float iceMix = smoothstep(0.55f, 0.95f, across) * (1.0f - 0.6f * flow);
+    color = lerp(color, ice, iceMix);
+    color += sparkle * 0.18f * (0.4f + flow);
+    float alpha = lerp(0.82f, 0.96f, iceMix);
+    return float4(color, alpha);
 }
 )";
 
@@ -256,6 +288,9 @@ bool BuildTerrain() {
     if (!loaded) {
         return false;
     }
+    g_heights = heights;
+    g_heightmapWidth = width;
+    g_heightmapHeight = height;
 
     const int cols = (width - 1) / kGridStep + 1;
     const int rows = (height - 1) / kGridStep + 1;
@@ -347,6 +382,102 @@ bool BuildTerrain() {
     return SUCCEEDED(g_device->CreateBuffer(&constantDesc, nullptr, &g_constantBuffer));
 }
 
+
+bool BuildRiver() {
+    if (g_heights.empty()) {
+        return false;
+    }
+    // Find the lowest point in each row: that is the river centreline.
+    struct CentrePoint { float x; float z; float y; };
+    std::vector<CentrePoint> centre;
+    for (int py = 8; py < g_heightmapHeight - 4; py += 4) {
+        int bestX = 0;
+        float bestH = 1e9f;
+        for (int px = 80; px < g_heightmapWidth - 80; ++px) {
+            float h = SampleHeight(g_heights, g_heightmapWidth, g_heightmapHeight, px, py);
+            if (h < bestH) {
+                bestH = h;
+                bestX = px;
+            }
+        }
+        float x = -kWorldWidth * 0.5f + kWorldWidth * bestX / (g_heightmapWidth - 1);
+        float z = kWorldDepth * 0.5f - kWorldDepth * py / (g_heightmapHeight - 1);
+        centre.push_back({x, z, bestH});
+    }
+    // Smooth the centreline so the ribbon does not zigzag.
+    for (int pass = 0; pass < 3; ++pass) {
+        std::vector<CentrePoint> smoothed = centre;
+        for (size_t i = 1; i + 1 < centre.size(); ++i) {
+            smoothed[i].x = (centre[i - 1].x + centre[i].x * 2.0f + centre[i + 1].x) * 0.25f;
+            smoothed[i].y = (centre[i - 1].y + centre[i].y * 2.0f + centre[i + 1].y) * 0.25f;
+        }
+        centre = smoothed;
+    }
+    // Water level: a little above the riverbed, never rising toward the south.
+    float level = centre.front().y + 0.6f;
+    for (auto& point : centre) {
+        level = std::min(level, point.y + 0.6f);
+        point.y = level;
+    }
+
+    const float halfWidth = 3.2f;
+    std::vector<Vertex> vertices;
+    for (size_t i = 0; i < centre.size(); ++i) {
+        float along = centre[i].z;
+        for (int side = -1; side <= 1; side += 2) {
+            Vertex vertex{};
+            vertex.position = {centre[i].x + side * halfWidth, centre[i].y, centre[i].z};
+            vertex.normal = {0.0f, 1.0f, 0.0f};
+            vertex.color = {static_cast<float>(side), along, 0.0f};
+            vertices.push_back(vertex);
+        }
+    }
+    std::vector<uint32_t> indices;
+    for (size_t i = 0; i + 1 < centre.size(); ++i) {
+        uint32_t a = static_cast<uint32_t>(i * 2);
+        uint32_t b = a + 1;
+        uint32_t c = a + 2;
+        uint32_t d = a + 3;
+        indices.insert(indices.end(), {a, b, c, b, d, c});
+    }
+    g_riverIndexCount = static_cast<UINT>(indices.size());
+
+    D3D11_BUFFER_DESC vertexDesc{};
+    vertexDesc.ByteWidth = static_cast<UINT>(vertices.size() * sizeof(Vertex));
+    vertexDesc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+    D3D11_SUBRESOURCE_DATA vertexData{};
+    vertexData.pSysMem = vertices.data();
+    if (FAILED(g_device->CreateBuffer(&vertexDesc, &vertexData, &g_riverVertexBuffer))) {
+        return false;
+    }
+    D3D11_BUFFER_DESC indexDesc{};
+    indexDesc.ByteWidth = static_cast<UINT>(indices.size() * sizeof(uint32_t));
+    indexDesc.BindFlags = D3D11_BIND_INDEX_BUFFER;
+    D3D11_SUBRESOURCE_DATA indexData{};
+    indexData.pSysMem = indices.data();
+    if (FAILED(g_device->CreateBuffer(&indexDesc, &indexData, &g_riverIndexBuffer))) {
+        return false;
+    }
+
+    D3D11_BLEND_DESC blendDesc{};
+    blendDesc.RenderTarget[0].BlendEnable = TRUE;
+    blendDesc.RenderTarget[0].SrcBlend = D3D11_BLEND_SRC_ALPHA;
+    blendDesc.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+    blendDesc.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+    blendDesc.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
+    blendDesc.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ZERO;
+    blendDesc.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+    blendDesc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+    if (FAILED(g_device->CreateBlendState(&blendDesc, &g_waterBlendState))) {
+        return false;
+    }
+    D3D11_DEPTH_STENCIL_DESC depthDesc{};
+    depthDesc.DepthEnable = TRUE;
+    depthDesc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+    depthDesc.DepthFunc = D3D11_COMPARISON_LESS_EQUAL;
+    return SUCCEEDED(g_device->CreateDepthStencilState(&depthDesc, &g_waterDepthState));
+}
+
 bool CompileShaders() {
     ComPtr<ID3DBlob> vsBlob;
     ComPtr<ID3DBlob> psBlob;
@@ -367,6 +498,17 @@ bool CompileShaders() {
     }
     if (FAILED(g_device->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(),
                                            nullptr, &g_pixelShader))) {
+        return false;
+    }
+    ComPtr<ID3DBlob> waterBlob;
+    hr = D3DCompile(kShaderSource, strlen(kShaderSource), nullptr, nullptr, nullptr,
+                    "WaterPSMain", "ps_5_0", 0, 0, &waterBlob, &errors);
+    if (FAILED(hr)) {
+        return false;
+    }
+    if (FAILED(g_device->CreatePixelShader(waterBlob->GetBufferPointer(),
+                                           waterBlob->GetBufferSize(),
+                                           nullptr, &g_waterPixelShader))) {
         return false;
     }
     const D3D11_INPUT_ELEMENT_DESC layout[] = {
@@ -429,6 +571,7 @@ void Render() {
     // Low morning sun from the east.
     XMVECTOR sun = XMVector3Normalize(XMVectorSet(0.8f, 0.35f, 0.2f, 0.0f));
     XMStoreFloat4(&constants.lightDirection, sun);
+    constants.params = {g_elapsedTime, 0.25f, 0.0f, 0.0f};
 
     D3D11_MAPPED_SUBRESOURCE mapped{};
     if (SUCCEEDED(g_context->Map(g_constantBuffer.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
@@ -447,6 +590,17 @@ void Render() {
     g_context->PSSetShader(g_pixelShader.Get(), nullptr, 0);
     g_context->PSSetConstantBuffers(0, 1, g_constantBuffer.GetAddressOf());
     g_context->DrawIndexed(g_indexCount, 0, 0);
+
+    // River: transparent, drawn after the terrain.
+    const float blendFactor[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    g_context->OMSetBlendState(g_waterBlendState.Get(), blendFactor, 0xffffffff);
+    g_context->OMSetDepthStencilState(g_waterDepthState.Get(), 0);
+    g_context->IASetVertexBuffers(0, 1, g_riverVertexBuffer.GetAddressOf(), &stride, &offset);
+    g_context->IASetIndexBuffer(g_riverIndexBuffer.Get(), DXGI_FORMAT_R32_UINT, 0);
+    g_context->PSSetShader(g_waterPixelShader.Get(), nullptr, 0);
+    g_context->DrawIndexed(g_riverIndexCount, 0, 0);
+    g_context->OMSetBlendState(nullptr, blendFactor, 0xffffffff);
+    g_context->OMSetDepthStencilState(nullptr, 0);
 
     g_swapChain->Present(1, 0);
 }
@@ -469,7 +623,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
     if (hwnd == nullptr) {
         return 1;
     }
-    if (!InitializeDirectX(hwnd) || !BuildTerrain() || !CompileShaders()) {
+    if (!InitializeDirectX(hwnd) || !BuildTerrain() || !BuildRiver() || !CompileShaders()) {
         MessageBoxW(hwnd, L"初期化に失敗しました。ハイトマップの場所を確認してください。",
                     kWindowTitle, MB_OK | MB_ICONERROR);
         return 1;
@@ -493,6 +647,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
             float deltaTime = static_cast<float>(now.QuadPart - previous.QuadPart) /
                               static_cast<float>(frequency.QuadPart);
             previous = now;
+            g_elapsedTime += deltaTime;
             UpdateCamera(std::min(deltaTime, 0.05f));
             Render();
         }
