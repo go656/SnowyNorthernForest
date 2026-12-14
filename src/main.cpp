@@ -47,6 +47,7 @@ std::vector<float> g_heights;
 int g_heightmapWidth = 0;
 int g_heightmapHeight = 0;
 float g_elapsedTime = 0.0f;
+bool g_fresnelEnabled = true;
 ComPtr<ID3D11Buffer> g_constantBuffer;
 ComPtr<ID3D11VertexShader> g_vertexShader;
 ComPtr<ID3D11PixelShader> g_pixelShader;
@@ -69,7 +70,8 @@ struct Vertex {
 struct ConstantBuffer {
     XMMATRIX worldViewProjection;
     XMFLOAT4 lightDirection;  // xyz: direction toward the sun
-    XMFLOAT4 params;          // x: elapsed time, y: flow amount (0..1)
+    XMFLOAT4 params;          // x: elapsed time, y: flow amount (0..1), z: fresnel on/off
+    XMFLOAT4 cameraPosition;  // xyz: camera position
 };
 
 const char* kShaderSource = R"(
@@ -77,6 +79,7 @@ cbuffer Constants : register(b0) {
     row_major float4x4 worldViewProjection;
     float4 lightDirection;
     float4 params;
+    float4 cameraPosition;
 };
 
 struct VSInput {
@@ -96,6 +99,7 @@ VSOutput VSMain(VSInput input) {
     output.position = mul(float4(input.position, 1.0f), worldViewProjection);
     output.normal = input.normal;
     output.color = input.color;
+    output.worldPosition = input.position;
     return output;
 }
 
@@ -126,6 +130,20 @@ float4 WaterPSMain(VSOutput input) : SV_TARGET {
     color = lerp(color, ice, iceMix);
     color += sparkle * 0.18f * (0.4f + flow);
     float alpha = lerp(0.82f, 0.96f, iceMix);
+    if (params.z > 0.5f) {
+        // Fresnel reflection: grazing angles mirror the sky,
+        // looking straight down shows the riverbed.
+        float3 normal = normalize(float3(
+            sin(input.color.y * 2.2f + time * (1.5f + 4.0f * flow)) * 0.08f,
+            1.0f,
+            cos(input.color.x * 5.0f + time) * 0.08f));
+        float3 viewDirection = normalize(cameraPosition.xyz - input.worldPosition);
+        float cosTheta = saturate(dot(normal, viewDirection));
+        float fresnel = 0.02f + 0.98f * pow(1.0f - cosTheta, 5.0f);
+        float3 skyColor = float3(0.62f, 0.76f, 0.90f);
+        color = lerp(color, skyColor, fresnel * (1.0f - iceMix));
+        alpha = lerp(alpha, 1.0f, fresnel * 0.7f);
+    }
     return float4(color, alpha);
 }
 )";
@@ -521,6 +539,12 @@ bool CompileShaders() {
 }
 
 void UpdateCamera(float deltaTime) {
+    static bool fresnelKeyWasDown = false;
+    bool fresnelKeyDown = (GetAsyncKeyState('F') & 0x8000) != 0;
+    if (fresnelKeyDown && !fresnelKeyWasDown) {
+        g_fresnelEnabled = !g_fresnelEnabled;
+    }
+    fresnelKeyWasDown = fresnelKeyDown;
     const float lookSpeed = 1.6f;
     if (GetAsyncKeyState(VK_LEFT) & 0x8000) g_yaw -= lookSpeed * deltaTime;
     if (GetAsyncKeyState(VK_RIGHT) & 0x8000) g_yaw += lookSpeed * deltaTime;
@@ -571,7 +595,8 @@ void Render() {
     // Low morning sun from the east.
     XMVECTOR sun = XMVector3Normalize(XMVectorSet(0.8f, 0.35f, 0.2f, 0.0f));
     XMStoreFloat4(&constants.lightDirection, sun);
-    constants.params = {g_elapsedTime, 0.25f, 0.0f, 0.0f};
+    constants.params = {g_elapsedTime, 0.25f, g_fresnelEnabled ? 1.0f : 0.0f, 0.0f};
+    constants.cameraPosition = {g_cameraPosition.x, g_cameraPosition.y, g_cameraPosition.z, 1.0f};
 
     D3D11_MAPPED_SUBRESOURCE mapped{};
     if (SUCCEEDED(g_context->Map(g_constantBuffer.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
