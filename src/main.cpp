@@ -138,7 +138,7 @@ float4 WaterPSMain(VSOutput input) : SV_TARGET {
     float3 deep = float3(0.08f, 0.28f, 0.42f);
     float3 shallow = float3(0.45f, 0.68f, 0.80f);
     float3 ice = float3(0.85f, 0.92f, 0.98f);
-    float3 color = lerp(shallow, deep, 1.0f - across);
+    float3 color = lerp(shallow, deep, smoothstep(1.0f, 0.25f, across));
     // Frozen edges: ice near the banks, open water in the middle.
     float iceMix = smoothstep(0.55f, 0.95f, across) * (1.0f - 0.6f * flow);
     color = lerp(color, ice, iceMix);
