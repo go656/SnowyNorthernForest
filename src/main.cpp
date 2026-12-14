@@ -40,6 +40,7 @@ ComPtr<ID3D11Buffer> g_indexBuffer;
 ComPtr<ID3D11Buffer> g_riverVertexBuffer;
 ComPtr<ID3D11Buffer> g_riverIndexBuffer;
 ComPtr<ID3D11PixelShader> g_waterPixelShader;
+ComPtr<ID3D11VertexShader> g_waterVertexShader;
 ComPtr<ID3D11BlendState> g_waterBlendState;
 ComPtr<ID3D11DepthStencilState> g_waterDepthState;
 UINT g_riverIndexCount = 0;
@@ -102,6 +103,21 @@ VSOutput VSMain(VSInput input) {
     output.normal = input.normal;
     output.color = input.color;
     output.worldPosition = input.position;
+    return output;
+}
+
+VSOutput WaterVSMain(VSInput input) {
+    VSOutput output;
+    float3 position = input.position;
+    // Waves: the middle of the river moves, the banks stay pinned.
+    float edge = 1.0f - abs(input.color.x);
+    float amplitude = (0.03f + 0.12f * params.y) * edge;
+    position.y += sin(position.z * 1.8f - params.x * (2.0f + 5.0f * params.y)) * amplitude;
+    position.y += sin(position.x * 3.1f + position.z * 0.7f - params.x * 3.0f) * amplitude * 0.5f;
+    output.position = mul(float4(position, 1.0f), worldViewProjection);
+    output.normal = input.normal;
+    output.color = input.color;
+    output.worldPosition = position;
     return output;
 }
 
@@ -528,6 +544,21 @@ bool CompileShaders() {
                                            nullptr, &g_pixelShader))) {
         return false;
     }
+    ComPtr<ID3DBlob> waterVsBlob;
+    hr = D3DCompile(kShaderSource, strlen(kShaderSource), nullptr, nullptr, nullptr,
+                    "WaterVSMain", "vs_5_0", 0, 0, &waterVsBlob, &errors);
+    if (FAILED(hr)) {
+        if (errors) {
+            g_shaderError.assign(static_cast<const char*>(errors->GetBufferPointer()),
+                                 errors->GetBufferSize());
+        }
+        return false;
+    }
+    if (FAILED(g_device->CreateVertexShader(waterVsBlob->GetBufferPointer(),
+                                            waterVsBlob->GetBufferSize(),
+                                            nullptr, &g_waterVertexShader))) {
+        return false;
+    }
     ComPtr<ID3DBlob> waterBlob;
     hr = D3DCompile(kShaderSource, strlen(kShaderSource), nullptr, nullptr, nullptr,
                     "WaterPSMain", "ps_5_0", 0, 0, &waterBlob, &errors);
@@ -636,6 +667,7 @@ void Render() {
     g_context->OMSetDepthStencilState(g_waterDepthState.Get(), 0);
     g_context->IASetVertexBuffers(0, 1, g_riverVertexBuffer.GetAddressOf(), &stride, &offset);
     g_context->IASetIndexBuffer(g_riverIndexBuffer.Get(), DXGI_FORMAT_R32_UINT, 0);
+    g_context->VSSetShader(g_waterVertexShader.Get(), nullptr, 0);
     g_context->PSSetShader(g_waterPixelShader.Get(), nullptr, 0);
     g_context->DrawIndexed(g_riverIndexCount, 0, 0);
     g_context->OMSetBlendState(nullptr, blendFactor, 0xffffffff);
