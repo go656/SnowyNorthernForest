@@ -49,6 +49,10 @@ ComPtr<ID3D11Buffer> g_waterfallIndexBuffer;
 ComPtr<ID3D11PixelShader> g_waterfallPixelShader;
 UINT g_waterfallIndexCount = 0;
 XMFLOAT3 g_riverStart{0.0f, 0.0f, 0.0f};
+std::vector<XMFLOAT2> g_riverCentre;
+ComPtr<ID3D11Buffer> g_treeVertexBuffer;
+ComPtr<ID3D11Buffer> g_treeIndexBuffer;
+UINT g_treeIndexCount = 0;
 std::vector<float> g_heights;
 int g_heightmapWidth = 0;
 int g_heightmapHeight = 0;
@@ -469,6 +473,9 @@ bool BuildRiver() {
         centre = smoothed;
     }
     g_riverStart = {centre.front().x, centre.front().y, centre.front().z};
+    for (const auto& point : centre) {
+        g_riverCentre.push_back({point.x, point.z});
+    }
     // Water level: a little above the riverbed, never rising toward the south.
     float level = centre.front().y + 0.6f;
     for (auto& point : centre) {
@@ -575,6 +582,118 @@ bool BuildRiver() {
     return SUCCEEDED(g_device->CreateDepthStencilState(&depthDesc, &g_waterDepthState));
 }
 
+
+
+bool BuildTrees() {
+    auto terrainHeightAt = [](float worldX, float worldZ) {
+        int px = static_cast<int>((worldX / kWorldWidth + 0.5f) * (g_heightmapWidth - 1));
+        int py = static_cast<int>((0.5f - worldZ / kWorldDepth) * (g_heightmapHeight - 1));
+        return SampleHeight(g_heights, g_heightmapWidth, g_heightmapHeight, px, py);
+    };
+    // Deterministic pseudo-random numbers so the forest is the same every run.
+    uint32_t seed = 123456789u;
+    auto random01 = [&seed]() {
+        seed = seed * 1664525u + 1013904223u;
+        return static_cast<float>((seed >> 8) & 0xffff) / 65535.0f;
+    };
+
+    std::vector<XMFLOAT2> placed;
+    std::vector<Vertex> vertices;
+    std::vector<uint32_t> indices;
+    const int segments = 8;
+    auto addCone = [&](float cx, float baseY, float cz, float radius, float height,
+                       XMFLOAT3 color, float rotation) {
+        uint32_t base = static_cast<uint32_t>(vertices.size());
+        for (int i = 0; i < segments; ++i) {
+            float angle = rotation + 6.2831853f * i / segments;
+            Vertex vertex{};
+            vertex.position = {cx + std::cos(angle) * radius, baseY,
+                               cz + std::sin(angle) * radius};
+            vertex.normal = {std::cos(angle) * 0.7f, 0.7f, std::sin(angle) * 0.7f};
+            vertex.color = color;
+            vertices.push_back(vertex);
+        }
+        Vertex apex{};
+        apex.position = {cx, baseY + height, cz};
+        apex.normal = {0.0f, 1.0f, 0.0f};
+        apex.color = color;
+        vertices.push_back(apex);
+        uint32_t apexIndex = base + segments;
+        for (int i = 0; i < segments; ++i) {
+            uint32_t a = base + i;
+            uint32_t b = base + (i + 1) % segments;
+            indices.insert(indices.end(), {a, b, apexIndex});
+        }
+    };
+
+    int attempts = 0;
+    while (placed.size() < 380 && attempts < 8000) {
+        ++attempts;
+        float x = -58.0f + random01() * 116.0f;
+        float z = -43.0f + random01() * 86.0f;
+        float y = terrainHeightAt(x, z);
+        if (y < 0.5f || y > 22.0f) {
+            continue;
+        }
+        float slopeX = terrainHeightAt(x + 1.5f, z) - terrainHeightAt(x - 1.5f, z);
+        float slopeZ = terrainHeightAt(x, z + 1.5f) - terrainHeightAt(x, z - 1.5f);
+        if (std::sqrt(slopeX * slopeX + slopeZ * slopeZ) > 2.2f) {
+            continue;  // too steep for trees
+        }
+        bool nearRiver = false;
+        for (const auto& point : g_riverCentre) {
+            float dx = x - point.x;
+            float dz = z - point.y;
+            if (dx * dx + dz * dz < 36.0f) {
+                nearRiver = true;
+                break;
+            }
+        }
+        if (nearRiver) {
+            continue;
+        }
+        bool tooClose = false;
+        for (const auto& point : placed) {
+            float dx = x - point.x;
+            float dz = z - point.y;
+            if (dx * dx + dz * dz < 10.0f) {
+                tooClose = true;
+                break;
+            }
+        }
+        if (tooClose) {
+            continue;
+        }
+        placed.push_back({x, z});
+        float scale = 0.8f + random01() * 0.7f;
+        float rotation = random01() * 6.2831853f;
+        float green = 0.16f + random01() * 0.10f;
+        XMFLOAT3 foliage{green * 0.55f, green, green * 0.75f};
+        XMFLOAT3 snow{0.88f, 0.92f, 0.97f};
+        // Trunk, three foliage layers, and a snow cap.
+        addCone(x, y - 0.2f, z, 0.22f * scale, 1.6f * scale, {0.30f, 0.20f, 0.13f}, rotation);
+        addCone(x, y + 0.9f * scale, z, 1.55f * scale, 2.6f * scale, foliage, rotation);
+        addCone(x, y + 2.2f * scale, z, 1.20f * scale, 2.4f * scale, foliage, rotation + 0.4f);
+        addCone(x, y + 3.5f * scale, z, 0.82f * scale, 2.2f * scale, foliage, rotation + 0.8f);
+        addCone(x, y + 4.9f * scale, z, 0.42f * scale, 1.1f * scale, snow, rotation);
+    }
+    g_treeIndexCount = static_cast<UINT>(indices.size());
+
+    D3D11_BUFFER_DESC vertexDesc{};
+    vertexDesc.ByteWidth = static_cast<UINT>(vertices.size() * sizeof(Vertex));
+    vertexDesc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+    D3D11_SUBRESOURCE_DATA vertexData{};
+    vertexData.pSysMem = vertices.data();
+    if (FAILED(g_device->CreateBuffer(&vertexDesc, &vertexData, &g_treeVertexBuffer))) {
+        return false;
+    }
+    D3D11_BUFFER_DESC indexDesc{};
+    indexDesc.ByteWidth = static_cast<UINT>(indices.size() * sizeof(uint32_t));
+    indexDesc.BindFlags = D3D11_BIND_INDEX_BUFFER;
+    D3D11_SUBRESOURCE_DATA indexData{};
+    indexData.pSysMem = indices.data();
+    return SUCCEEDED(g_device->CreateBuffer(&indexDesc, &indexData, &g_treeIndexBuffer));
+}
 
 bool BuildWaterfall() {
     // A curved sheet falling from the cliff gap into the river's north end.
@@ -789,6 +908,11 @@ void Render() {
     g_context->PSSetConstantBuffers(0, 1, g_constantBuffer.GetAddressOf());
     g_context->DrawIndexed(g_indexCount, 0, 0);
 
+    // Trees: opaque, same shaders as the terrain.
+    g_context->IASetVertexBuffers(0, 1, g_treeVertexBuffer.GetAddressOf(), &stride, &offset);
+    g_context->IASetIndexBuffer(g_treeIndexBuffer.Get(), DXGI_FORMAT_R32_UINT, 0);
+    g_context->DrawIndexed(g_treeIndexCount, 0, 0);
+
     // River: transparent, drawn after the terrain.
     const float blendFactor[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     g_context->OMSetBlendState(g_waterBlendState.Get(), blendFactor, 0xffffffff);
@@ -836,6 +960,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
         failure = L"地形の作成に失敗しました。ハイトマップの場所を確認してください。";
     } else if (!BuildRiver()) {
         failure = L"川の作成に失敗しました。";
+    } else if (!BuildTrees()) {
+        failure = L"木の作成に失敗しました。";
     } else if (!BuildWaterfall()) {
         failure = L"滝の作成に失敗しました。";
     } else if (!CompileShaders()) {
