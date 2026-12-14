@@ -72,6 +72,23 @@ UINT g_wheelIndexCount = 0;
 XMFLOAT3 g_wheelPosition{0.0f, 0.0f, 0.0f};
 float g_wheelAngle = 0.0f;
 float g_flow = 0.25f;  // 0..1, rises as sluice gates open
+ComPtr<ID3D11Buffer> g_bridgeVertexBuffer;
+ComPtr<ID3D11Buffer> g_bridgeIndexBuffer;
+UINT g_bridgeIndexCount = 0;
+float g_bridgeAngle = 0.42f;  // raised; lowers to 0 when all gates are open
+ComPtr<ID3D11Buffer> g_gateFrameVertexBuffer;
+ComPtr<ID3D11Buffer> g_gateFrameIndexBuffer;
+UINT g_gateFrameIndexCount = 0;
+ComPtr<ID3D11Buffer> g_gateBoardVertexBuffer;
+ComPtr<ID3D11Buffer> g_gateBoardIndexBuffer;
+UINT g_gateBoardIndexCount = 0;
+struct SluiceGate {
+    XMFLOAT3 position;
+    float openAmount = 0.0f;  // 0 closed, 1 open
+    bool opened = false;
+};
+SluiceGate g_gates[3];
+bool g_cleared = false;
 std::vector<float> g_heights;
 int g_heightmapWidth = 0;
 int g_heightmapHeight = 0;
@@ -953,6 +970,21 @@ bool BuildStructures() {
     float bridgeY = std::max(westY, eastY) + 0.4f;
     g_bridgeCentre = {riverX, bridgeY, bridgeZ};
     g_deckPosition = {riverX + 16.0f, TerrainHeightAt(riverX + 16.0f, bridgeZ), bridgeZ};
+    // Three sluice gates: south shallows, high western forest, near the plunge pool.
+    auto riverPointNearZ = [&](float targetZ) {
+        XMFLOAT2 best = g_riverCentre.front();
+        for (const auto& point : g_riverCentre) {
+            if (std::abs(point.y - targetZ) < std::abs(best.y - targetZ)) {
+                best = point;
+            }
+        }
+        return best;
+    };
+    XMFLOAT2 south = riverPointNearZ(-26.0f);
+    XMFLOAT2 north = riverPointNearZ(30.0f);
+    g_gates[0].position = {south.x - 6.0f, TerrainHeightAt(south.x - 6.0f, south.y), south.y};
+    g_gates[1].position = {-38.0f, TerrainHeightAt(-38.0f, 8.0f), 8.0f};
+    g_gates[2].position = {north.x - 6.0f, TerrainHeightAt(north.x - 6.0f, north.y), north.y};
 
     std::vector<Vertex> vertices;
     std::vector<uint32_t> indices;
@@ -991,23 +1023,6 @@ bool BuildStructures() {
     XMFLOAT3 darkWood{0.32f, 0.22f, 0.14f};
     XMFLOAT3 snow{0.88f, 0.92f, 0.97f};
 
-    // Raised bridge: planks tilted up toward the east bank, pivoting at the west end.
-    XMMATRIX bridgeTilt = XMMatrixTranslation(-(riverX - 7.0f), -bridgeY, -bridgeZ)
-                          * XMMatrixRotationZ(0.42f)
-                          * XMMatrixTranslation(riverX - 7.0f, bridgeY, bridgeZ);
-    for (int i = 0; i < 12; ++i) {
-        float x = riverX - 6.5f + i * 1.18f;
-        addBox({x, bridgeY, bridgeZ}, {1.05f, 0.18f, 2.6f}, i % 2 ? wood : darkWood, bridgeTilt);
-    }
-    for (float side : {-1.25f, 1.25f}) {
-        addBox({riverX, bridgeY + 0.55f, bridgeZ + side}, {14.0f, 0.12f, 0.12f}, darkWood,
-               bridgeTilt);
-        for (int i = 0; i < 6; ++i) {
-            float x = riverX - 6.0f + i * 2.4f;
-            addBox({x, bridgeY + 0.3f, bridgeZ + side}, {0.12f, 0.7f, 0.12f}, darkWood,
-                   bridgeTilt);
-        }
-    }
     // Support posts on both banks.
     addBox({riverX - 7.0f, bridgeY - 1.2f, bridgeZ - 1.1f}, {0.35f, 2.8f, 0.35f}, darkWood);
     addBox({riverX - 7.0f, bridgeY - 1.2f, bridgeZ + 1.1f}, {0.35f, 2.8f, 0.35f}, darkWood);
@@ -1174,6 +1189,107 @@ bool BuildWaterwheel() {
     D3D11_SUBRESOURCE_DATA indexData{};
     indexData.pSysMem = indices.data();
     return SUCCEEDED(g_device->CreateBuffer(&indexDesc, &indexData, &g_wheelIndexBuffer));
+}
+
+
+namespace {
+bool CreateMeshBuffers(const std::vector<Vertex>& vertices,
+                       const std::vector<uint32_t>& indices,
+                       ComPtr<ID3D11Buffer>& vertexBuffer,
+                       ComPtr<ID3D11Buffer>& indexBuffer, UINT& indexCount) {
+    indexCount = static_cast<UINT>(indices.size());
+    D3D11_BUFFER_DESC vertexDesc{};
+    vertexDesc.ByteWidth = static_cast<UINT>(vertices.size() * sizeof(Vertex));
+    vertexDesc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+    D3D11_SUBRESOURCE_DATA vertexData{};
+    vertexData.pSysMem = vertices.data();
+    if (FAILED(g_device->CreateBuffer(&vertexDesc, &vertexData, &vertexBuffer))) {
+        return false;
+    }
+    D3D11_BUFFER_DESC indexDesc{};
+    indexDesc.ByteWidth = static_cast<UINT>(indices.size() * sizeof(uint32_t));
+    indexDesc.BindFlags = D3D11_BIND_INDEX_BUFFER;
+    D3D11_SUBRESOURCE_DATA indexData{};
+    indexData.pSysMem = indices.data();
+    return SUCCEEDED(g_device->CreateBuffer(&indexDesc, &indexData, &indexBuffer));
+}
+
+void AddBox(std::vector<Vertex>& vertices, std::vector<uint32_t>& indices,
+            XMFLOAT3 centre, XMFLOAT3 size, XMFLOAT3 color) {
+    const XMFLOAT3 corners[8] = {
+        {-0.5f, -0.5f, -0.5f}, {0.5f, -0.5f, -0.5f},
+        {0.5f, 0.5f, -0.5f},   {-0.5f, 0.5f, -0.5f},
+        {-0.5f, -0.5f, 0.5f},  {0.5f, -0.5f, 0.5f},
+        {0.5f, 0.5f, 0.5f},    {-0.5f, 0.5f, 0.5f}};
+    const int faces[6][4] = {{0, 1, 2, 3}, {5, 4, 7, 6}, {4, 0, 3, 7},
+                             {1, 5, 6, 2}, {3, 2, 6, 7}, {4, 5, 1, 0}};
+    const XMFLOAT3 normals[6] = {{0, 0, -1}, {0, 0, 1}, {-1, 0, 0},
+                                 {1, 0, 0},  {0, 1, 0}, {0, -1, 0}};
+    for (int face = 0; face < 6; ++face) {
+        uint32_t base = static_cast<uint32_t>(vertices.size());
+        for (int corner = 0; corner < 4; ++corner) {
+            XMFLOAT3 local = corners[faces[face][corner]];
+            Vertex vertex{};
+            vertex.position = {centre.x + local.x * size.x, centre.y + local.y * size.y,
+                               centre.z + local.z * size.z};
+            vertex.normal = normals[face];
+            vertex.color = color;
+            vertices.push_back(vertex);
+        }
+        indices.insert(indices.end(), {base, base + 2, base + 1, base, base + 3, base + 2});
+    }
+}
+}  // namespace
+
+bool BuildBridge() {
+    // Local coordinates: origin at the west pivot, deck extending toward +X.
+    std::vector<Vertex> vertices;
+    std::vector<uint32_t> indices;
+    XMFLOAT3 wood{0.45f, 0.32f, 0.20f};
+    XMFLOAT3 darkWood{0.32f, 0.22f, 0.14f};
+    for (int i = 0; i < 12; ++i) {
+        float x = 0.5f + i * 1.18f;
+        AddBox(vertices, indices, {x, 0.0f, 0.0f}, {1.05f, 0.18f, 2.6f},
+               i % 2 ? wood : darkWood);
+    }
+    for (float side : {-1.25f, 1.25f}) {
+        AddBox(vertices, indices, {7.0f, 0.55f, side}, {14.0f, 0.12f, 0.12f}, darkWood);
+        for (int i = 0; i < 6; ++i) {
+            AddBox(vertices, indices, {1.0f + i * 2.4f, 0.3f, side},
+                   {0.12f, 0.7f, 0.12f}, darkWood);
+        }
+    }
+    return CreateMeshBuffers(vertices, indices, g_bridgeVertexBuffer, g_bridgeIndexBuffer,
+                             g_bridgeIndexCount);
+}
+
+bool BuildGates() {
+    XMFLOAT3 wood{0.45f, 0.32f, 0.20f};
+    XMFLOAT3 darkWood{0.32f, 0.22f, 0.14f};
+    XMFLOAT3 snow{0.88f, 0.92f, 0.97f};
+    // Frame: two posts, a top beam, and a small channel.
+    std::vector<Vertex> frameVertices;
+    std::vector<uint32_t> frameIndices;
+    AddBox(frameVertices, frameIndices, {-1.1f, 1.1f, 0.0f}, {0.35f, 2.6f, 0.35f}, darkWood);
+    AddBox(frameVertices, frameIndices, {1.1f, 1.1f, 0.0f}, {0.35f, 2.6f, 0.35f}, darkWood);
+    AddBox(frameVertices, frameIndices, {0.0f, 2.5f, 0.0f}, {2.9f, 0.35f, 0.45f}, wood);
+    AddBox(frameVertices, frameIndices, {0.0f, 2.75f, 0.0f}, {2.9f, 0.12f, 0.5f}, snow);
+    AddBox(frameVertices, frameIndices, {-1.5f, 0.25f, 1.6f}, {0.3f, 0.7f, 3.6f}, wood);
+    AddBox(frameVertices, frameIndices, {1.5f, 0.25f, 1.6f}, {0.3f, 0.7f, 3.6f}, wood);
+    if (!CreateMeshBuffers(frameVertices, frameIndices, g_gateFrameVertexBuffer,
+                           g_gateFrameIndexBuffer, g_gateFrameIndexCount)) {
+        return false;
+    }
+    // Board: rises when the gate opens.
+    std::vector<Vertex> boardVertices;
+    std::vector<uint32_t> boardIndices;
+    for (int i = 0; i < 4; ++i) {
+        AddBox(boardVertices, boardIndices, {0.0f, 0.35f + i * 0.42f, 0.0f},
+               {2.0f, 0.38f, 0.16f}, i % 2 ? wood : darkWood);
+    }
+    AddBox(boardVertices, boardIndices, {0.0f, 1.05f, 0.14f}, {0.22f, 2.0f, 0.12f}, darkWood);
+    return CreateMeshBuffers(boardVertices, boardIndices, g_gateBoardVertexBuffer,
+                             g_gateBoardIndexBuffer, g_gateBoardIndexCount);
 }
 
 bool BuildWaterfall() {
@@ -1345,6 +1461,31 @@ void UpdateCamera(float deltaTime) {
     }
     g_playerPosition.y = TerrainHeightAt(g_playerPosition.x, g_playerPosition.z);
 
+    // Sluice gates: press E nearby to open. Flow rises with each gate.
+    int openCount = 0;
+    for (auto& gate : g_gates) {
+        float dx = g_playerPosition.x - gate.position.x;
+        float dz = g_playerPosition.z - gate.position.z;
+        if (!gate.opened && dx * dx + dz * dz < 16.0f
+            && (GetAsyncKeyState('E') & 0x8000)) {
+            gate.opened = true;
+        }
+        if (gate.opened) {
+            gate.openAmount = std::min(1.0f, gate.openAmount + deltaTime * 0.5f);
+            ++openCount;
+        }
+    }
+    g_flow = 0.25f + 0.25f * openCount;
+    if (openCount == 3) {
+        g_bridgeAngle = std::max(0.0f, g_bridgeAngle - deltaTime * 0.12f);
+    }
+    // Clear: reach the viewing deck after crossing.
+    float deckDx = g_playerPosition.x - g_deckPosition.x;
+    float deckDz = g_playerPosition.z - g_deckPosition.z;
+    if (!g_cleared && deckDx * deckDx + deckDz * deckDz < 16.0f) {
+        g_cleared = true;
+    }
+
     // Third-person camera behind the player.
     float distance = 11.0f;
     g_cameraPosition = {
@@ -1412,6 +1553,52 @@ void Render() {
                                   &offset);
     g_context->IASetIndexBuffer(g_structureIndexBuffer.Get(), DXGI_FORMAT_R32_UINT, 0);
     g_context->DrawIndexed(g_structureIndexCount, 0, 0);
+
+    // Bridge: pivots down once all three gates are open.
+    constants.world = XMMatrixRotationZ(g_bridgeAngle)
+                      * XMMatrixTranslation(g_bridgeCentre.x - 7.0f, g_bridgeCentre.y,
+                                            g_bridgeCentre.z);
+    if (SUCCEEDED(g_context->Map(g_constantBuffer.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0,
+                                 &mapped))) {
+        memcpy(mapped.pData, &constants, sizeof(constants));
+        g_context->Unmap(g_constantBuffer.Get(), 0);
+    }
+    g_context->IASetVertexBuffers(0, 1, g_bridgeVertexBuffer.GetAddressOf(), &stride, &offset);
+    g_context->IASetIndexBuffer(g_bridgeIndexBuffer.Get(), DXGI_FORMAT_R32_UINT, 0);
+    g_context->DrawIndexed(g_bridgeIndexCount, 0, 0);
+
+    // Sluice gates: frame stays, board rises as it opens.
+    for (const auto& gate : g_gates) {
+        constants.world = XMMatrixTranslation(gate.position.x, gate.position.y,
+                                              gate.position.z);
+        if (SUCCEEDED(g_context->Map(g_constantBuffer.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0,
+                                     &mapped))) {
+            memcpy(mapped.pData, &constants, sizeof(constants));
+            g_context->Unmap(g_constantBuffer.Get(), 0);
+        }
+        g_context->IASetVertexBuffers(0, 1, g_gateFrameVertexBuffer.GetAddressOf(), &stride,
+                                      &offset);
+        g_context->IASetIndexBuffer(g_gateFrameIndexBuffer.Get(), DXGI_FORMAT_R32_UINT, 0);
+        g_context->DrawIndexed(g_gateFrameIndexCount, 0, 0);
+        constants.world = XMMatrixTranslation(gate.position.x,
+                                              gate.position.y + gate.openAmount * 1.5f,
+                                              gate.position.z);
+        if (SUCCEEDED(g_context->Map(g_constantBuffer.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0,
+                                     &mapped))) {
+            memcpy(mapped.pData, &constants, sizeof(constants));
+            g_context->Unmap(g_constantBuffer.Get(), 0);
+        }
+        g_context->IASetVertexBuffers(0, 1, g_gateBoardVertexBuffer.GetAddressOf(), &stride,
+                                      &offset);
+        g_context->IASetIndexBuffer(g_gateBoardIndexBuffer.Get(), DXGI_FORMAT_R32_UINT, 0);
+        g_context->DrawIndexed(g_gateBoardIndexCount, 0, 0);
+    }
+    constants.world = XMMatrixIdentity();
+    if (SUCCEEDED(g_context->Map(g_constantBuffer.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0,
+                                 &mapped))) {
+        memcpy(mapped.pData, &constants, sizeof(constants));
+        g_context->Unmap(g_constantBuffer.Get(), 0);
+    }
 
     // Waterwheel: rotates around its axle as the flow drives it.
     constants.world = XMMatrixRotationX(g_wheelAngle)
@@ -1508,6 +1695,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
         failure = L"橋と展望デッキの作成に失敗しました。";
     } else if (!BuildWaterwheel()) {
         failure = L"水車の作成に失敗しました。";
+    } else if (!BuildBridge() || !BuildGates()) {
+        failure = L"橋と水門の作成に失敗しました。";
     } else if (!BuildWaterfall()) {
         failure = L"滝の作成に失敗しました。";
     } else if (!CompileShaders()) {
