@@ -606,7 +606,7 @@ bool BuildWaterfall() {
             uint32_t b = a + 1;
             uint32_t c = a + static_cast<uint32_t>(columns);
             uint32_t d = c + 1;
-            indices.insert(indices.end(), {a, c, b, b, c, d});
+            indices.insert(indices.end(), {a, b, c, b, d, c});
         }
     }
     g_waterfallIndexCount = static_cast<UINT>(indices.size());
