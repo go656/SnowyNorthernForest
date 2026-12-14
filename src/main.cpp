@@ -436,7 +436,7 @@ bool BuildRiver() {
         centre.push_back({x, z, bestH});
     }
     // Smooth the centreline so the ribbon does not zigzag.
-    for (int pass = 0; pass < 3; ++pass) {
+    for (int pass = 0; pass < 8; ++pass) {
         std::vector<CentrePoint> smoothed = centre;
         for (size_t i = 1; i + 1 < centre.size(); ++i) {
             smoothed[i].x = (centre[i - 1].x + centre[i].x * 2.0f + centre[i + 1].x) * 0.25f;
@@ -451,15 +451,52 @@ bool BuildRiver() {
         point.y = level;
     }
 
+    // Resample the centreline with a Catmull-Rom spline so bends are curves,
+    // not a polyline.
+    {
+        std::vector<CentrePoint> curve;
+        auto catmullRom = [](float p0, float p1, float p2, float p3, float t) {
+            float t2 = t * t;
+            float t3 = t2 * t;
+            return 0.5f * ((2.0f * p1) + (-p0 + p2) * t
+                           + (2.0f * p0 - 5.0f * p1 + 4.0f * p2 - p3) * t2
+                           + (-p0 + 3.0f * p1 - 3.0f * p2 + p3) * t3);
+        };
+        const int subdivisions = 4;
+        for (size_t i = 0; i + 1 < centre.size(); ++i) {
+            const CentrePoint& p0 = centre[i > 0 ? i - 1 : i];
+            const CentrePoint& p1 = centre[i];
+            const CentrePoint& p2 = centre[i + 1];
+            const CentrePoint& p3 = centre[std::min(i + 2, centre.size() - 1)];
+            for (int step = 0; step < subdivisions; ++step) {
+                float t = static_cast<float>(step) / subdivisions;
+                curve.push_back({catmullRom(p0.x, p1.x, p2.x, p3.x, t),
+                                 catmullRom(p0.z, p1.z, p2.z, p3.z, t),
+                                 catmullRom(p0.y, p1.y, p2.y, p3.y, t)});
+            }
+        }
+        curve.push_back(centre.back());
+        centre = curve;
+    }
+
     const float halfWidth = 3.2f;
     const int columns = 7;  // enough vertices across for visible waves
     std::vector<Vertex> vertices;
     for (size_t i = 0; i < centre.size(); ++i) {
         float along = centre[i].z;
+        // Offset the banks perpendicular to the flow, not just in x.
+        const CentrePoint& before = centre[i > 0 ? i - 1 : i];
+        const CentrePoint& after = centre[std::min(i + 1, centre.size() - 1)];
+        float dirX = after.x - before.x;
+        float dirZ = after.z - before.z;
+        float dirLength = std::sqrt(dirX * dirX + dirZ * dirZ);
+        float perpX = dirLength > 0.0f ? -dirZ / dirLength : 1.0f;
+        float perpZ = dirLength > 0.0f ? dirX / dirLength : 0.0f;
         for (int column = 0; column < columns; ++column) {
             float across = -1.0f + 2.0f * column / (columns - 1);
             Vertex vertex{};
-            vertex.position = {centre[i].x + across * halfWidth, centre[i].y, centre[i].z};
+            vertex.position = {centre[i].x + perpX * across * halfWidth, centre[i].y,
+                               centre[i].z + perpZ * across * halfWidth};
             vertex.normal = {0.0f, 1.0f, 0.0f};
             vertex.color = {across, along, 0.0f};
             vertices.push_back(vertex);
