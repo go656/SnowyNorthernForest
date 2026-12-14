@@ -111,8 +111,8 @@ VSOutput WaterVSMain(VSInput input) {
     float3 position = input.position;
     // Waves: the middle of the river moves, the banks stay pinned.
     float edge = 1.0f - abs(input.color.x);
-    float amplitude = (0.03f + 0.12f * params.y) * edge;
-    position.y += sin(position.z * 1.8f - params.x * (2.0f + 5.0f * params.y)) * amplitude;
+    float amplitude = (0.10f + 0.25f * params.y) * edge;
+    position.y += sin(position.z * 1.1f - params.x * (2.0f + 5.0f * params.y)) * amplitude;
     position.y += sin(position.x * 3.1f + position.z * 0.7f - params.x * 3.0f) * amplitude * 0.5f;
     output.position = mul(float4(position, 1.0f), worldViewProjection);
     output.normal = input.normal;
@@ -426,7 +426,7 @@ bool BuildRiver() {
     // Find the lowest point in each row: that is the river centreline.
     struct CentrePoint { float x; float z; float y; };
     std::vector<CentrePoint> centre;
-    for (int py = 8; py < g_heightmapHeight - 4; py += 4) {
+    for (int py = 8; py < g_heightmapHeight - 4; py += 2) {
         int bestX = 0;
         float bestH = 1e9f;
         for (int px = 80; px < g_heightmapWidth - 80; ++px) {
@@ -457,24 +457,28 @@ bool BuildRiver() {
     }
 
     const float halfWidth = 3.2f;
+    const int columns = 7;  // enough vertices across for visible waves
     std::vector<Vertex> vertices;
     for (size_t i = 0; i < centre.size(); ++i) {
         float along = centre[i].z;
-        for (int side = -1; side <= 1; side += 2) {
+        for (int column = 0; column < columns; ++column) {
+            float across = -1.0f + 2.0f * column / (columns - 1);
             Vertex vertex{};
-            vertex.position = {centre[i].x + side * halfWidth, centre[i].y, centre[i].z};
+            vertex.position = {centre[i].x + across * halfWidth, centre[i].y, centre[i].z};
             vertex.normal = {0.0f, 1.0f, 0.0f};
-            vertex.color = {static_cast<float>(side), along, 0.0f};
+            vertex.color = {across, along, 0.0f};
             vertices.push_back(vertex);
         }
     }
     std::vector<uint32_t> indices;
     for (size_t i = 0; i + 1 < centre.size(); ++i) {
-        uint32_t a = static_cast<uint32_t>(i * 2);
-        uint32_t b = a + 1;
-        uint32_t c = a + 2;
-        uint32_t d = a + 3;
-        indices.insert(indices.end(), {a, b, c, b, d, c});
+        for (int column = 0; column + 1 < columns; ++column) {
+            uint32_t a = static_cast<uint32_t>(i * columns + column);
+            uint32_t b = a + 1;
+            uint32_t c = a + static_cast<uint32_t>(columns);
+            uint32_t d = c + 1;
+            indices.insert(indices.end(), {a, b, c, b, d, c});
+        }
     }
     g_riverIndexCount = static_cast<UINT>(indices.size());
 
