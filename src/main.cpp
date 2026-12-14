@@ -136,9 +136,6 @@ float4 WaterPSMain(VSOutput input) : SV_TARGET {
     float time = params.x;
     float flow = params.y;
     float across = abs(input.color.x);
-    float stripes = sin(input.color.y * 2.2f + time * (1.5f + 4.0f * flow)
-                        + sin(input.color.x * 5.0f) * 0.6f);
-    float sparkle = smoothstep(0.75f, 1.0f, stripes);
     float3 deep = float3(0.08f, 0.28f, 0.42f);
     float3 shallow = float3(0.45f, 0.68f, 0.80f);
     float3 ice = float3(0.85f, 0.92f, 0.98f);
@@ -146,7 +143,6 @@ float4 WaterPSMain(VSOutput input) : SV_TARGET {
     // Frozen edges: ice near the banks, open water in the middle.
     float iceMix = smoothstep(0.55f, 0.95f, across) * (1.0f - 0.6f * flow);
     color = lerp(color, ice, iceMix);
-    color += sparkle * 0.18f * (0.4f + flow);
     float alpha = lerp(0.82f, 0.96f, iceMix);
     if (params.z > 0.5f) {
         // Fresnel reflection: grazing angles mirror the sky,
