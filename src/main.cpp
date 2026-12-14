@@ -89,6 +89,9 @@ struct SluiceGate {
 };
 SluiceGate g_gates[3];
 bool g_cleared = false;
+ComPtr<ID3D11Buffer> g_hudVertexBuffer;
+ComPtr<ID3D11VertexShader> g_hudVertexShader;
+ComPtr<ID3D11PixelShader> g_hudPixelShader;
 std::vector<float> g_heights;
 int g_heightmapWidth = 0;
 int g_heightmapHeight = 0;
@@ -225,6 +228,23 @@ float4 WaterfallPSMain(VSOutput input) : SV_TARGET {
     float alpha = (0.85f + 0.15f * flow) * smoothstep(1.0f, 0.8f, across);
     alpha *= smoothstep(0.0f, 0.08f, fall) * 0.3f + 0.7f;
     return float4(color, saturate(alpha));
+}
+
+struct HudVSOutput {
+    float4 position : SV_POSITION;
+    float4 color : COLOR;
+};
+
+HudVSOutput HudVSMain(float3 position : POSITION, float3 normal : NORMAL,
+                      float3 color : COLOR) {
+    HudVSOutput output;
+    output.position = float4(position.xy, 0.0f, 1.0f);
+    output.color = float4(color, position.z);
+    return output;
+}
+
+float4 HudPSMain(HudVSOutput input) : SV_TARGET {
+    return input.color;
 }
 )";
 
@@ -1292,6 +1312,118 @@ bool BuildGates() {
                              g_gateBoardIndexBuffer, g_gateBoardIndexCount);
 }
 
+
+bool BuildHud() {
+    D3D11_BUFFER_DESC desc{};
+    desc.ByteWidth = sizeof(Vertex) * 20000;
+    desc.Usage = D3D11_USAGE_DYNAMIC;
+    desc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    return SUCCEEDED(g_device->CreateBuffer(&desc, nullptr, &g_hudVertexBuffer));
+}
+
+void DrawHud() {
+    // 5x7 pixel font for the few letters the HUD needs.
+    auto glyph = [](char c) -> const char* {
+        switch (c) {
+            case 'A': return ".###.#...##...#######...##...##...#";
+            case 'C': return ".####....#....#....#....#.....####";
+            case 'E': return "#######....#.....####.#....#....###";
+            case 'G': return ".####....#....#.####...##...#.###.";
+            case 'L': return "#....#....#....#....#....#....#####";
+            case 'P': return "####.#...##...#####.#....#....#....";
+            case 'R': return "####.#...##...#####.#.#..#..#.#...#";
+            case 'S': return ".#####....#.....###......#....####.";
+            case 'T': return "#####..#....#....#....#....#....#..";
+            case '0': return ".###.#..###.##.#.###..##...#.###.";
+            case '1': return "..#...##....#....#....#....#...###";
+            case '2': return ".###.#...#....#...#...#...#....####";
+            case '3': return "####.....#....#.###......#....####.";
+            case '/': return "....#....#...#...#...#...#....#....";
+            default: return "...................................";
+        }
+    };
+    std::vector<Vertex> vertices;
+    auto addQuad = [&](float x, float y, float w, float h, XMFLOAT3 color, float alpha) {
+        const float corners[4][2] = {{x, y}, {x + w, y}, {x + w, y - h}, {x, y - h}};
+        const int order[6] = {0, 1, 2, 0, 2, 3};
+        for (int index : order) {
+            Vertex vertex{};
+            vertex.position = {corners[index][0], corners[index][1], alpha};
+            vertex.normal = {0.0f, 0.0f, 1.0f};
+            vertex.color = color;
+            vertices.push_back(vertex);
+        }
+    };
+    auto addText = [&](const std::string& text, float x, float y, float pixel,
+                       XMFLOAT3 color) {
+        float cursor = x;
+        for (char c : text) {
+            const char* rows = glyph(c);
+            for (int row = 0; row < 7; ++row) {
+                for (int col = 0; col < 5; ++col) {
+                    if (rows[row * 5 + col] == '#') {
+                        addQuad(cursor + col * pixel, y - row * pixel, pixel * 0.92f,
+                                pixel * 0.92f, color, 1.0f);
+                    }
+                }
+            }
+            cursor += pixel * 6.0f;
+        }
+    };
+    float aspect = static_cast<float>(g_windowWidth) / std::max(1, g_windowHeight);
+    float px = 0.012f;
+    float py = px * aspect;
+    int openCount = 0;
+    bool nearGate = false;
+    for (const auto& gate : g_gates) {
+        if (gate.opened) {
+            ++openCount;
+        } else {
+            float dx = g_playerPosition.x - gate.position.x;
+            float dz = g_playerPosition.z - gate.position.z;
+            if (dx * dx + dz * dz < 16.0f) {
+                nearGate = true;
+            }
+        }
+    }
+    // Gate counter panel, top-left.
+    addQuad(-0.98f, 0.98f, px * 62.0f, py * 11.0f, {0.08f, 0.12f, 0.18f}, 0.55f);
+    addText("GATES " + std::to_string(openCount) + "/3", -0.96f, 0.95f, px,
+            {0.95f, 0.97f, 1.0f});
+    if (nearGate && !g_cleared) {
+        addQuad(-0.30f, -0.72f, px * 52.0f, py * 11.0f, {0.08f, 0.12f, 0.18f}, 0.55f);
+        addText("PRESS E", -0.20f, -0.75f, px, {1.0f, 0.9f, 0.6f});
+    }
+    if (g_cleared) {
+        float big = 0.045f;
+        addQuad(-0.62f, 0.38f, big * 32.0f, big * aspect * 11.0f,
+                {0.08f, 0.12f, 0.18f}, 0.65f);
+        addText("CLEAR", -0.52f, 0.30f, big, {1.0f, 0.92f, 0.55f});
+    }
+    if (vertices.empty()) {
+        return;
+    }
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(g_context->Map(g_hudVertexBuffer.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0,
+                              &mapped))) {
+        return;
+    }
+    memcpy(mapped.pData, vertices.data(), vertices.size() * sizeof(Vertex));
+    g_context->Unmap(g_hudVertexBuffer.Get(), 0);
+    UINT stride = sizeof(Vertex);
+    UINT offset = 0;
+    const float blendFactor[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    g_context->OMSetBlendState(g_waterBlendState.Get(), blendFactor, 0xffffffff);
+    g_context->OMSetDepthStencilState(g_waterDepthState.Get(), 0);
+    g_context->IASetVertexBuffers(0, 1, g_hudVertexBuffer.GetAddressOf(), &stride, &offset);
+    g_context->VSSetShader(g_hudVertexShader.Get(), nullptr, 0);
+    g_context->PSSetShader(g_hudPixelShader.Get(), nullptr, 0);
+    g_context->Draw(static_cast<UINT>(vertices.size()), 0);
+    g_context->OMSetBlendState(nullptr, blendFactor, 0xffffffff);
+    g_context->OMSetDepthStencilState(nullptr, 0);
+}
+
 bool BuildWaterfall() {
     // A curved sheet falling from the cliff gap into the river's north end.
     const int rows = 17;
@@ -1422,6 +1554,36 @@ bool CompileShaders() {
     if (FAILED(g_device->CreatePixelShader(waterfallBlob->GetBufferPointer(),
                                            waterfallBlob->GetBufferSize(),
                                            nullptr, &g_waterfallPixelShader))) {
+        return false;
+    }
+    ComPtr<ID3DBlob> hudVsBlob;
+    hr = D3DCompile(kShaderSource, strlen(kShaderSource), nullptr, nullptr, nullptr,
+                    "HudVSMain", "vs_5_0", 0, 0, &hudVsBlob, &errors);
+    if (FAILED(hr)) {
+        if (errors) {
+            g_shaderError.assign(static_cast<const char*>(errors->GetBufferPointer()),
+                                 errors->GetBufferSize());
+        }
+        return false;
+    }
+    if (FAILED(g_device->CreateVertexShader(hudVsBlob->GetBufferPointer(),
+                                            hudVsBlob->GetBufferSize(),
+                                            nullptr, &g_hudVertexShader))) {
+        return false;
+    }
+    ComPtr<ID3DBlob> hudPsBlob;
+    hr = D3DCompile(kShaderSource, strlen(kShaderSource), nullptr, nullptr, nullptr,
+                    "HudPSMain", "ps_5_0", 0, 0, &hudPsBlob, &errors);
+    if (FAILED(hr)) {
+        if (errors) {
+            g_shaderError.assign(static_cast<const char*>(errors->GetBufferPointer()),
+                                 errors->GetBufferSize());
+        }
+        return false;
+    }
+    if (FAILED(g_device->CreatePixelShader(hudPsBlob->GetBufferPointer(),
+                                           hudPsBlob->GetBufferSize(),
+                                           nullptr, &g_hudPixelShader))) {
         return false;
     }
     const D3D11_INPUT_ELEMENT_DESC layout[] = {
@@ -1657,6 +1819,7 @@ void Render() {
     g_context->OMSetBlendState(nullptr, blendFactor, 0xffffffff);
     g_context->OMSetDepthStencilState(nullptr, 0);
 
+    DrawHud();
     g_swapChain->Present(1, 0);
 }
 
@@ -1697,6 +1860,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
         failure = L"水車の作成に失敗しました。";
     } else if (!BuildBridge() || !BuildGates()) {
         failure = L"橋と水門の作成に失敗しました。";
+    } else if (!BuildHud()) {
+        failure = L"表示の作成に失敗しました。";
     } else if (!BuildWaterfall()) {
         failure = L"滝の作成に失敗しました。";
     } else if (!CompileShaders()) {
