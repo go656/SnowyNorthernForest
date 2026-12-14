@@ -61,6 +61,11 @@ ComPtr<ID3D11Buffer> g_playerIndexBuffer;
 UINT g_playerIndexCount = 0;
 XMFLOAT3 g_playerPosition{-32.0f, 0.0f, -34.0f};
 float g_playerYaw = 0.35f;
+ComPtr<ID3D11Buffer> g_structureVertexBuffer;
+ComPtr<ID3D11Buffer> g_structureIndexBuffer;
+UINT g_structureIndexCount = 0;
+XMFLOAT3 g_bridgeCentre{0.0f, 0.0f, 0.0f};
+XMFLOAT3 g_deckPosition{0.0f, 0.0f, 0.0f};
 std::vector<float> g_heights;
 int g_heightmapWidth = 0;
 int g_heightmapHeight = 0;
@@ -923,6 +928,159 @@ bool BuildRocks() {
     return SUCCEEDED(g_device->CreateBuffer(&indexDesc, &indexData, &g_rockIndexBuffer));
 }
 
+
+bool BuildStructures() {
+    // Bridge crossing near the middle of the river.
+    size_t bridgeIndex = 0;
+    float bestDistance = 1e9f;
+    for (size_t i = 0; i < g_riverCentre.size(); ++i) {
+        float distance = std::abs(g_riverCentre[i].y);
+        if (distance < bestDistance) {
+            bestDistance = distance;
+            bridgeIndex = i;
+        }
+    }
+    float riverX = g_riverCentre[bridgeIndex].x;
+    float bridgeZ = g_riverCentre[bridgeIndex].y;
+    float westY = TerrainHeightAt(riverX - 7.0f, bridgeZ);
+    float eastY = TerrainHeightAt(riverX + 7.0f, bridgeZ);
+    float bridgeY = std::max(westY, eastY) + 0.4f;
+    g_bridgeCentre = {riverX, bridgeY, bridgeZ};
+    g_deckPosition = {riverX + 16.0f, TerrainHeightAt(riverX + 16.0f, bridgeZ), bridgeZ};
+
+    std::vector<Vertex> vertices;
+    std::vector<uint32_t> indices;
+    auto addBox = [&](XMFLOAT3 centre, XMFLOAT3 size, XMFLOAT3 color,
+                      XMMATRIX transform = XMMatrixIdentity()) {
+        const XMFLOAT3 corners[8] = {
+            {-0.5f, -0.5f, -0.5f}, {0.5f, -0.5f, -0.5f},
+            {0.5f, 0.5f, -0.5f},   {-0.5f, 0.5f, -0.5f},
+            {-0.5f, -0.5f, 0.5f},  {0.5f, -0.5f, 0.5f},
+            {0.5f, 0.5f, 0.5f},    {-0.5f, 0.5f, 0.5f}};
+        const int faces[6][4] = {{0, 1, 2, 3}, {5, 4, 7, 6}, {4, 0, 3, 7},
+                                 {1, 5, 6, 2}, {3, 2, 6, 7}, {4, 5, 1, 0}};
+        const XMFLOAT3 normals[6] = {{0, 0, -1}, {0, 0, 1}, {-1, 0, 0},
+                                     {1, 0, 0},  {0, 1, 0}, {0, -1, 0}};
+        for (int face = 0; face < 6; ++face) {
+            uint32_t base = static_cast<uint32_t>(vertices.size());
+            XMVECTOR normal = XMVector3TransformNormal(XMLoadFloat3(&normals[face]), transform);
+            XMFLOAT3 n;
+            XMStoreFloat3(&n, XMVector3Normalize(normal));
+            for (int corner = 0; corner < 4; ++corner) {
+                XMFLOAT3 local = corners[faces[face][corner]];
+                XMFLOAT3 point{centre.x + local.x * size.x,
+                               centre.y + local.y * size.y,
+                               centre.z + local.z * size.z};
+                XMVECTOR transformed = XMVector3TransformCoord(XMLoadFloat3(&point), transform);
+                Vertex vertex{};
+                XMStoreFloat3(&vertex.position, transformed);
+                vertex.normal = n;
+                vertex.color = color;
+                vertices.push_back(vertex);
+            }
+            indices.insert(indices.end(), {base, base + 2, base + 1, base, base + 3, base + 2});
+        }
+    };
+    XMFLOAT3 wood{0.45f, 0.32f, 0.20f};
+    XMFLOAT3 darkWood{0.32f, 0.22f, 0.14f};
+    XMFLOAT3 snow{0.88f, 0.92f, 0.97f};
+
+    // Raised bridge: planks tilted up toward the east bank, pivoting at the west end.
+    XMMATRIX bridgeTilt = XMMatrixTranslation(-(riverX - 7.0f), -bridgeY, -bridgeZ)
+                          * XMMatrixRotationZ(0.42f)
+                          * XMMatrixTranslation(riverX - 7.0f, bridgeY, bridgeZ);
+    for (int i = 0; i < 12; ++i) {
+        float x = riverX - 6.5f + i * 1.18f;
+        addBox({x, bridgeY, bridgeZ}, {1.05f, 0.18f, 2.6f}, i % 2 ? wood : darkWood, bridgeTilt);
+    }
+    for (float side : {-1.25f, 1.25f}) {
+        addBox({riverX, bridgeY + 0.55f, bridgeZ + side}, {14.0f, 0.12f, 0.12f}, darkWood,
+               bridgeTilt);
+        for (int i = 0; i < 6; ++i) {
+            float x = riverX - 6.0f + i * 2.4f;
+            addBox({x, bridgeY + 0.3f, bridgeZ + side}, {0.12f, 0.7f, 0.12f}, darkWood,
+                   bridgeTilt);
+        }
+    }
+    // Support posts on both banks.
+    addBox({riverX - 7.0f, bridgeY - 1.2f, bridgeZ - 1.1f}, {0.35f, 2.8f, 0.35f}, darkWood);
+    addBox({riverX - 7.0f, bridgeY - 1.2f, bridgeZ + 1.1f}, {0.35f, 2.8f, 0.35f}, darkWood);
+    addBox({riverX + 7.0f, bridgeY - 1.2f, bridgeZ - 1.1f}, {0.35f, 2.8f, 0.35f}, darkWood);
+    addBox({riverX + 7.0f, bridgeY - 1.2f, bridgeZ + 1.1f}, {0.35f, 2.8f, 0.35f}, darkWood);
+
+    // Viewing deck on the east bank, beside a large ancient tree.
+    float deckY = g_deckPosition.y + 0.5f;
+    for (int i = 0; i < 7; ++i) {
+        addBox({g_deckPosition.x - 3.0f + i * 1.0f, deckY, g_deckPosition.z},
+               {0.92f, 0.18f, 5.0f}, i % 2 ? wood : darkWood);
+    }
+    addBox({g_deckPosition.x, deckY + 0.12f, g_deckPosition.z}, {6.6f, 0.06f, 4.6f}, snow);
+    for (float dx : {-3.2f, 3.2f}) {
+        for (float dz : {-2.4f, 2.4f}) {
+            addBox({g_deckPosition.x + dx, deckY - 0.8f, g_deckPosition.z + dz},
+                   {0.3f, 1.8f, 0.3f}, darkWood);
+            addBox({g_deckPosition.x + dx, deckY + 0.55f, g_deckPosition.z + dz},
+                   {0.14f, 1.1f, 0.14f}, darkWood);
+        }
+    }
+    // Railing on the river side and the north side.
+    addBox({g_deckPosition.x - 3.2f, deckY + 1.05f, g_deckPosition.z},
+           {0.12f, 0.12f, 5.0f}, darkWood);
+    addBox({g_deckPosition.x, deckY + 1.05f, g_deckPosition.z + 2.4f},
+           {6.6f, 0.12f, 0.12f}, darkWood);
+
+    // Ancient tree: thick trunk and broad layered foliage with snow.
+    float treeX = g_deckPosition.x + 4.5f;
+    float treeZ = g_deckPosition.z + 1.5f;
+    float treeY = TerrainHeightAt(treeX, treeZ);
+    addBox({treeX, treeY + 2.2f, treeZ}, {1.1f, 4.8f, 1.1f}, {0.30f, 0.20f, 0.13f});
+    const int segments = 9;
+    auto addCone = [&](float baseY, float radius, float height, XMFLOAT3 color) {
+        uint32_t base = static_cast<uint32_t>(vertices.size());
+        for (int i = 0; i < segments; ++i) {
+            float angle = 6.2831853f * i / segments;
+            Vertex vertex{};
+            vertex.position = {treeX + std::cos(angle) * radius, baseY,
+                               treeZ + std::sin(angle) * radius};
+            vertex.normal = {std::cos(angle) * 0.7f, 0.7f, std::sin(angle) * 0.7f};
+            vertex.color = color;
+            vertices.push_back(vertex);
+        }
+        Vertex apex{};
+        apex.position = {treeX, baseY + height, treeZ};
+        apex.normal = {0.0f, 1.0f, 0.0f};
+        apex.color = color;
+        vertices.push_back(apex);
+        for (int i = 0; i < segments; ++i) {
+            indices.insert(indices.end(),
+                           {base + static_cast<uint32_t>(i),
+                            base + static_cast<uint32_t>((i + 1) % segments),
+                            base + static_cast<uint32_t>(segments)});
+        }
+    };
+    XMFLOAT3 foliage{0.10f, 0.22f, 0.16f};
+    addCone(treeY + 3.6f, 3.4f, 4.2f, foliage);
+    addCone(treeY + 6.0f, 2.6f, 3.8f, foliage);
+    addCone(treeY + 8.4f, 1.7f, 3.4f, foliage);
+    addCone(treeY + 10.6f, 0.8f, 1.6f, snow);
+
+    g_structureIndexCount = static_cast<UINT>(indices.size());
+    D3D11_BUFFER_DESC vertexDesc{};
+    vertexDesc.ByteWidth = static_cast<UINT>(vertices.size() * sizeof(Vertex));
+    vertexDesc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+    D3D11_SUBRESOURCE_DATA vertexData{};
+    vertexData.pSysMem = vertices.data();
+    if (FAILED(g_device->CreateBuffer(&vertexDesc, &vertexData, &g_structureVertexBuffer))) {
+        return false;
+    }
+    D3D11_BUFFER_DESC indexDesc{};
+    indexDesc.ByteWidth = static_cast<UINT>(indices.size() * sizeof(uint32_t));
+    indexDesc.BindFlags = D3D11_BIND_INDEX_BUFFER;
+    D3D11_SUBRESOURCE_DATA indexData{};
+    indexData.pSysMem = indices.data();
+    return SUCCEEDED(g_device->CreateBuffer(&indexDesc, &indexData, &g_structureIndexBuffer));
+}
+
 bool BuildWaterfall() {
     // A curved sheet falling from the cliff gap into the river's north end.
     const int rows = 17;
@@ -1155,6 +1313,11 @@ void Render() {
     g_context->IASetIndexBuffer(g_rockIndexBuffer.Get(), DXGI_FORMAT_R32_UINT, 0);
     g_context->DrawIndexed(g_rockIndexCount, 0, 0);
 
+    g_context->IASetVertexBuffers(0, 1, g_structureVertexBuffer.GetAddressOf(), &stride,
+                                  &offset);
+    g_context->IASetIndexBuffer(g_structureIndexBuffer.Get(), DXGI_FORMAT_R32_UINT, 0);
+    g_context->DrawIndexed(g_structureIndexCount, 0, 0);
+
     // Player: same shaders, moved by its world matrix.
     constants.world = XMMatrixRotationY(g_playerYaw)
                       * XMMatrixTranslation(g_playerPosition.x, g_playerPosition.y,
@@ -1227,6 +1390,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
         failure = L"岩の作成に失敗しました。";
     } else if (!BuildPlayer()) {
         failure = L"プレイヤーの作成に失敗しました。";
+    } else if (!BuildStructures()) {
+        failure = L"橋と展望デッキの作成に失敗しました。";
     } else if (!BuildWaterfall()) {
         failure = L"滝の作成に失敗しました。";
     } else if (!CompileShaders()) {
