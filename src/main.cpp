@@ -588,14 +588,14 @@ bool BuildWaterfall() {
         return SampleHeight(g_heights, g_heightmapWidth, g_heightmapHeight, px, py);
     };
     float lipHeight = terrainHeightAt(g_riverStart.x, g_riverStart.z + 4.0f);
-    const float topHeight = std::max(lipHeight, g_riverStart.y + 4.0f);
+    const float topHeight = std::max(lipHeight + 5.0f, g_riverStart.y + 8.0f);
     const float bottomHeight = g_riverStart.y + 0.2f;
     std::vector<Vertex> vertices;
     for (int row = 0; row < rows; ++row) {
         float fall = static_cast<float>(row) / (rows - 1);  // 0 top, 1 bottom
         float y = topHeight + (bottomHeight - topHeight) * fall;
         // The sheet leans out as it falls, like water leaving the cliff lip.
-        float z = g_riverStart.z + 3.0f - fall * fall * 3.5f;
+        float z = g_riverStart.z + 1.0f - fall * fall * 3.0f;
         for (int column = 0; column < columns; ++column) {
             float across = -1.0f + 2.0f * column / (columns - 1);
             Vertex vertex{};
