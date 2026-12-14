@@ -44,6 +44,11 @@ ComPtr<ID3D11VertexShader> g_waterVertexShader;
 ComPtr<ID3D11BlendState> g_waterBlendState;
 ComPtr<ID3D11DepthStencilState> g_waterDepthState;
 UINT g_riverIndexCount = 0;
+ComPtr<ID3D11Buffer> g_waterfallVertexBuffer;
+ComPtr<ID3D11Buffer> g_waterfallIndexBuffer;
+ComPtr<ID3D11PixelShader> g_waterfallPixelShader;
+UINT g_waterfallIndexCount = 0;
+XMFLOAT3 g_riverStart{0.0f, 0.0f, 0.0f};
 std::vector<float> g_heights;
 int g_heightmapWidth = 0;
 int g_heightmapHeight = 0;
@@ -158,6 +163,25 @@ float4 WaterPSMain(VSOutput input) : SV_TARGET {
         alpha = lerp(alpha, 1.0f, fresnel * 0.7f);
     }
     return float4(color, alpha);
+}
+
+float4 WaterfallPSMain(VSOutput input) : SV_TARGET {
+    // input.color.x: across (-1..1), input.color.y: 0 at top, 1 at bottom.
+    float time = params.x;
+    float flow = params.y;
+    float across = abs(input.color.x);
+    float fall = input.color.y;
+    float streaks = sin(input.color.x * 18.0f + sin(fall * 6.0f - time * 2.0f) * 1.5f);
+    float foam = smoothstep(0.2f, 1.0f, streaks) * 0.35f;
+    float3 deep = float3(0.25f, 0.50f, 0.68f);
+    float3 white = float3(0.92f, 0.97f, 1.0f);
+    float3 color = lerp(deep, white, 0.45f + foam + fall * 0.3f);
+    // Icicles cling to both edges; they shrink as the flow grows.
+    float iceMix = smoothstep(0.55f, 0.95f, across) * (1.0f - 0.7f * flow);
+    color = lerp(color, float3(0.85f, 0.92f, 0.98f), iceMix);
+    float alpha = (0.55f + 0.45f * flow) * smoothstep(1.0f, 0.75f, across);
+    alpha *= smoothstep(0.0f, 0.08f, fall) * 0.3f + 0.7f;
+    return float4(color, saturate(alpha));
 }
 )";
 
@@ -444,6 +468,7 @@ bool BuildRiver() {
         }
         centre = smoothed;
     }
+    g_riverStart = {centre.front().x, centre.front().y, centre.front().z};
     // Water level: a little above the riverbed, never rising toward the south.
     float level = centre.front().y + 0.6f;
     for (auto& point : centre) {
@@ -550,6 +575,57 @@ bool BuildRiver() {
     return SUCCEEDED(g_device->CreateDepthStencilState(&depthDesc, &g_waterDepthState));
 }
 
+
+bool BuildWaterfall() {
+    // A curved sheet falling from the cliff gap into the river's north end.
+    const int rows = 17;
+    const int columns = 9;
+    const float halfWidth = 2.6f;
+    const float topHeight = g_riverStart.y + 13.0f;
+    const float bottomHeight = g_riverStart.y + 0.2f;
+    std::vector<Vertex> vertices;
+    for (int row = 0; row < rows; ++row) {
+        float fall = static_cast<float>(row) / (rows - 1);  // 0 top, 1 bottom
+        float y = topHeight + (bottomHeight - topHeight) * fall;
+        // The sheet leans out as it falls, like water leaving the cliff lip.
+        float z = g_riverStart.z + 3.0f - fall * fall * 3.5f;
+        for (int column = 0; column < columns; ++column) {
+            float across = -1.0f + 2.0f * column / (columns - 1);
+            Vertex vertex{};
+            vertex.position = {g_riverStart.x + across * halfWidth, y,
+                               z + (1.0f - across * across) * 0.4f};
+            vertex.normal = {0.0f, 0.0f, -1.0f};
+            vertex.color = {across, fall, 0.0f};
+            vertices.push_back(vertex);
+        }
+    }
+    std::vector<uint32_t> indices;
+    for (int row = 0; row + 1 < rows; ++row) {
+        for (int column = 0; column + 1 < columns; ++column) {
+            uint32_t a = static_cast<uint32_t>(row * columns + column);
+            uint32_t b = a + 1;
+            uint32_t c = a + static_cast<uint32_t>(columns);
+            uint32_t d = c + 1;
+            indices.insert(indices.end(), {a, c, b, b, c, d});
+        }
+    }
+    g_waterfallIndexCount = static_cast<UINT>(indices.size());
+    D3D11_BUFFER_DESC vertexDesc{};
+    vertexDesc.ByteWidth = static_cast<UINT>(vertices.size() * sizeof(Vertex));
+    vertexDesc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+    D3D11_SUBRESOURCE_DATA vertexData{};
+    vertexData.pSysMem = vertices.data();
+    if (FAILED(g_device->CreateBuffer(&vertexDesc, &vertexData, &g_waterfallVertexBuffer))) {
+        return false;
+    }
+    D3D11_BUFFER_DESC indexDesc{};
+    indexDesc.ByteWidth = static_cast<UINT>(indices.size() * sizeof(uint32_t));
+    indexDesc.BindFlags = D3D11_BIND_INDEX_BUFFER;
+    D3D11_SUBRESOURCE_DATA indexData{};
+    indexData.pSysMem = indices.data();
+    return SUCCEEDED(g_device->CreateBuffer(&indexDesc, &indexData, &g_waterfallIndexBuffer));
+}
+
 bool CompileShaders() {
     ComPtr<ID3DBlob> vsBlob;
     ComPtr<ID3DBlob> psBlob;
@@ -608,6 +684,21 @@ bool CompileShaders() {
     if (FAILED(g_device->CreatePixelShader(waterBlob->GetBufferPointer(),
                                            waterBlob->GetBufferSize(),
                                            nullptr, &g_waterPixelShader))) {
+        return false;
+    }
+    ComPtr<ID3DBlob> waterfallBlob;
+    hr = D3DCompile(kShaderSource, strlen(kShaderSource), nullptr, nullptr, nullptr,
+                    "WaterfallPSMain", "ps_5_0", 0, 0, &waterfallBlob, &errors);
+    if (FAILED(hr)) {
+        if (errors) {
+            g_shaderError.assign(static_cast<const char*>(errors->GetBufferPointer()),
+                                 errors->GetBufferSize());
+        }
+        return false;
+    }
+    if (FAILED(g_device->CreatePixelShader(waterfallBlob->GetBufferPointer(),
+                                           waterfallBlob->GetBufferSize(),
+                                           nullptr, &g_waterfallPixelShader))) {
         return false;
     }
     const D3D11_INPUT_ELEMENT_DESC layout[] = {
@@ -700,6 +791,13 @@ void Render() {
     g_context->VSSetShader(g_waterVertexShader.Get(), nullptr, 0);
     g_context->PSSetShader(g_waterPixelShader.Get(), nullptr, 0);
     g_context->DrawIndexed(g_riverIndexCount, 0, 0);
+
+    // Waterfall: same transparent setup, plain vertex shader.
+    g_context->VSSetShader(g_vertexShader.Get(), nullptr, 0);
+    g_context->IASetVertexBuffers(0, 1, g_waterfallVertexBuffer.GetAddressOf(), &stride, &offset);
+    g_context->IASetIndexBuffer(g_waterfallIndexBuffer.Get(), DXGI_FORMAT_R32_UINT, 0);
+    g_context->PSSetShader(g_waterfallPixelShader.Get(), nullptr, 0);
+    g_context->DrawIndexed(g_waterfallIndexCount, 0, 0);
     g_context->OMSetBlendState(nullptr, blendFactor, 0xffffffff);
     g_context->OMSetDepthStencilState(nullptr, 0);
 
@@ -731,6 +829,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
         failure = L"地形の作成に失敗しました。ハイトマップの場所を確認してください。";
     } else if (!BuildRiver()) {
         failure = L"川の作成に失敗しました。";
+    } else if (!BuildWaterfall()) {
+        failure = L"滝の作成に失敗しました。";
     } else if (!CompileShaders()) {
         failure = L"シェーダーのコンパイルに失敗しました。";
     }
