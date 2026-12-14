@@ -46,8 +46,8 @@ int g_windowWidth = 1280;
 int g_windowHeight = 720;
 
 // Camera: start in the south-west, looking north toward the waterfall.
-XMFLOAT3 g_cameraPosition{-35.0f, 18.0f, 55.0f};
-float g_yaw = 0.35f;    // radians, 0 = looking toward -Z (north)
+XMFLOAT3 g_cameraPosition{-35.0f, 18.0f, -55.0f};
+float g_yaw = 0.35f;    // radians, 0 = looking toward +Z (north)
 float g_pitch = -0.18f;
 
 struct Vertex {
@@ -267,9 +267,10 @@ bool BuildTerrain() {
             int px = col * kGridStep;
             int py = row * kGridStep;
             float h = SampleHeight(heights, width, height, px, py);
-            // Image top is north (-Z), image left is west (-X).
+            // Image top is north (+Z), image left is west (-X).
+            // DirectX left-handed: +X east, +Y up, +Z north (into the screen).
             float x = -kWorldWidth * 0.5f + kWorldWidth * px / (width - 1);
-            float z = -kWorldDepth * 0.5f + kWorldDepth * py / (height - 1);
+            float z = kWorldDepth * 0.5f - kWorldDepth * py / (height - 1);
 
             float dx = kWorldWidth * kGridStep / (width - 1);
             float dz = kWorldDepth * kGridStep / (height - 1);
@@ -278,7 +279,7 @@ bool BuildTerrain() {
             float hU = SampleHeight(heights, width, height, px, py - kGridStep);
             float hD = SampleHeight(heights, width, height, px, py + kGridStep);
             XMVECTOR normal = XMVector3Normalize(
-                XMVectorSet(-(hR - hL) / (2.0f * dx), 1.0f, -(hD - hU) / (2.0f * dz), 0.0f));
+                XMVectorSet(-(hR - hL) / (2.0f * dx), 1.0f, (hD - hU) / (2.0f * dz), 0.0f));
 
             Vertex vertex{};
             vertex.position = {x, h, z};
@@ -315,7 +316,7 @@ bool BuildTerrain() {
             uint32_t b = a + 1;
             uint32_t c = a + static_cast<uint32_t>(cols);
             uint32_t d = c + 1;
-            indices.insert(indices.end(), {a, c, b, b, c, d});
+            indices.insert(indices.end(), {a, b, c, b, d, c});
         }
     }
     g_indexCount = static_cast<UINT>(indices.size());
@@ -387,8 +388,8 @@ void UpdateCamera(float deltaTime) {
 
     float speed = (GetAsyncKeyState(VK_SHIFT) & 0x8000) ? 40.0f : 14.0f;
     XMVECTOR forward = XMVectorSet(sinf(g_yaw) * cosf(g_pitch), sinf(g_pitch),
-                                   -cosf(g_yaw) * cosf(g_pitch), 0.0f);
-    XMVECTOR right = XMVectorSet(cosf(g_yaw), 0.0f, sinf(g_yaw), 0.0f);
+                                   cosf(g_yaw) * cosf(g_pitch), 0.0f);
+    XMVECTOR right = XMVectorSet(cosf(g_yaw), 0.0f, -sinf(g_yaw), 0.0f);
     XMVECTOR move = XMVectorZero();
     if (GetAsyncKeyState('W') & 0x8000) move = XMVectorAdd(move, forward);
     if (GetAsyncKeyState('S') & 0x8000) move = XMVectorSubtract(move, forward);
@@ -418,7 +419,7 @@ void Render() {
 
     XMVECTOR eye = XMLoadFloat3(&g_cameraPosition);
     XMVECTOR forward = XMVectorSet(sinf(g_yaw) * cosf(g_pitch), sinf(g_pitch),
-                                   -cosf(g_yaw) * cosf(g_pitch), 0.0f);
+                                   cosf(g_yaw) * cosf(g_pitch), 0.0f);
     XMMATRIX view = XMMatrixLookToLH(eye, forward, XMVectorSet(0, 1, 0, 0));
     float aspect = static_cast<float>(g_windowWidth) / std::max(1, g_windowHeight);
     XMMATRIX projection = XMMatrixPerspectiveFovLH(XMConvertToRadians(60.0f), aspect, 0.1f, 500.0f);
@@ -426,7 +427,7 @@ void Render() {
     ConstantBuffer constants{};
     constants.worldViewProjection = XMMatrixIdentity() * view * projection;
     // Low morning sun from the east.
-    XMVECTOR sun = XMVector3Normalize(XMVectorSet(0.8f, 0.35f, -0.2f, 0.0f));
+    XMVECTOR sun = XMVector3Normalize(XMVectorSet(0.8f, 0.35f, 0.2f, 0.0f));
     XMStoreFloat4(&constants.lightDirection, sun);
 
     D3D11_MAPPED_SUBRESOURCE mapped{};
