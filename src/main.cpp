@@ -1418,7 +1418,7 @@ void DrawHud() {
             case 'A': return ".###.#...##...#######...##...##...#";
             case 'C': return ".####....#....#....#....#.....####";
             case 'E': return "#######....#.....####.#....#....###";
-            case 'G': return ".####....#....#.####...##...#.###.";
+            case 'G': return ".####....#....#....#.###...##...#.###.";
             case 'L': return "#....#....#....#....#....#....#####";
             case 'P': return "####.#...##...#####.#....#....#....";
             case 'R': return "####.#...##...#####.#.#..#..#.#...#";
@@ -1451,7 +1451,7 @@ void DrawHud() {
             const char* rows = glyph(c);
             for (int row = 0; row < 7; ++row) {
                 for (int col = 0; col < 5; ++col) {
-                    if (rows[row * 5 + (4 - col)] == '#') {
+                    if (rows[row * 5 + col] == '#') {
                         addQuad(cursor + col * pixel, y - row * pixel, pixel * 0.92f,
                                 pixel * 0.92f, color, 1.0f);
                     }
