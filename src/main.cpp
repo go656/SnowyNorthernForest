@@ -1076,14 +1076,14 @@ bool BuildStructures() {
     XMFLOAT2 north = riverPointNearZ(30.0f);
     // Gates sit on the west bank with their channel running down to the river,
     // sunk into the slope so they do not float.
-    g_gates[0].position = {south.x - 4.5f,
-                           TerrainHeightAt(south.x - 4.5f, south.y) - 0.7f, south.y};
-    g_gates[0].yaw = 2.0f;
+    g_gates[0].position = {south.x - 7.5f,
+                           TerrainHeightAt(south.x - 7.5f, south.y) - 0.7f, south.y};
+    g_gates[0].yaw = 2.35f;
     g_gates[1].position = {-38.0f, TerrainHeightAt(-38.0f, 8.0f) - 0.7f, 8.0f};
     g_gates[1].yaw = 1.9f;
-    g_gates[2].position = {north.x - 4.5f,
-                           TerrainHeightAt(north.x - 4.5f, north.y) - 0.7f, north.y};
-    g_gates[2].yaw = 2.0f;
+    g_gates[2].position = {north.x - 7.5f,
+                           TerrainHeightAt(north.x - 7.5f, north.y) - 0.7f, north.y};
+    g_gates[2].yaw = 2.35f;
 
     std::vector<Vertex> vertices;
     std::vector<uint32_t> indices;
