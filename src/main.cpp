@@ -1005,14 +1005,14 @@ bool BuildRocks() {
         float x = g_riverCentre[index].x + side * (3.8f + random01() * 2.5f);
         float z = g_riverCentre[index].y + (random01() - 0.5f) * 3.0f;
         float radius = 0.35f + random01() * 0.9f;
-        addRock(x, terrainHeightAt(x, z) + radius * 0.25f, z, radius);
+        addRock(x, terrainHeightAt(x, z) - radius * 0.1f, z, radius);
     }
     // Angular rocks below the north cliff and around the waterfall.
     for (int i = 0; i < 35; ++i) {
         float x = g_riverStart.x + (random01() - 0.5f) * 26.0f;
         float z = g_riverStart.z - random01() * 10.0f;
-        float radius = 0.5f + random01() * 1.4f;
-        addRock(x, terrainHeightAt(x, z) + radius * 0.2f, z, radius);
+        float radius = 0.35f + random01() * 0.8f;
+        addRock(x, terrainHeightAt(x, z) - radius * 0.15f, z, radius);
     }
     // Half-buried rocks on the forest slopes.
     for (int i = 0; i < 45; ++i) {
@@ -1603,14 +1603,14 @@ bool BuildWaterfall() {
         return SampleHeight(g_heights, g_heightmapWidth, g_heightmapHeight, px, py);
     };
     float lipHeight = terrainHeightAt(g_riverStart.x, g_riverStart.z + 4.0f);
-    const float topHeight = std::max(lipHeight + 5.0f, g_riverStart.y + 8.0f);
+    const float topHeight = std::max(lipHeight + 1.2f, g_riverStart.y + 4.5f);
     const float bottomHeight = g_riverStart.y + 0.2f;
     std::vector<Vertex> vertices;
     for (int row = 0; row < rows; ++row) {
         float fall = static_cast<float>(row) / (rows - 1);  // 0 top, 1 bottom
         float y = topHeight + (bottomHeight - topHeight) * fall;
         // The sheet leans out as it falls, like water leaving the cliff lip.
-        float z = g_riverStart.z + 1.0f - fall * fall * 3.0f;
+        float z = g_riverStart.z + 2.5f - fall * fall * 3.5f;
         for (int column = 0; column < columns; ++column) {
             float across = -1.0f + 2.0f * column / (columns - 1);
             Vertex vertex{};
