@@ -77,6 +77,9 @@ ComPtr<ID3D11Buffer> g_bridgeIndexBuffer;
 UINT g_bridgeIndexCount = 0;
 float g_bridgeAngle = 0.42f;  // raised; lowers to 0 when all gates are open
 ComPtr<ID3D11Buffer> g_gateFrameVertexBuffer;
+ComPtr<ID3D11Buffer> g_streamVertexBuffer;
+ComPtr<ID3D11Buffer> g_streamIndexBuffer;
+UINT g_streamIndexCount = 0;
 ComPtr<ID3D11Buffer> g_gateFrameIndexBuffer;
 UINT g_gateFrameIndexCount = 0;
 ComPtr<ID3D11Buffer> g_gateBoardVertexBuffer;
@@ -1359,6 +1362,73 @@ bool BuildBridge() {
                              g_bridgeIndexCount);
 }
 
+
+bool BuildStreams() {
+    // A narrow stream from each gate's flume down to the river, following
+    // the slope. The forest gate's stream winds east across the hillside.
+    std::vector<Vertex> vertices;
+    std::vector<uint32_t> indices;
+    auto riverPointNearZ = [&](float targetZ) {
+        XMFLOAT2 best = g_riverCentre.front();
+        for (const auto& point : g_riverCentre) {
+            if (std::abs(point.y - targetZ) < std::abs(best.y - targetZ)) {
+                best = point;
+            }
+        }
+        return best;
+    };
+    for (const auto& gate : g_gates) {
+        XMFLOAT2 mouth = riverPointNearZ(gate.position.z);
+        // Path: flume end, then a gentle S-curve to the river bank.
+        std::vector<XMFLOAT2> path;
+        float startX = gate.position.x + 5.5f;
+        float startZ = gate.position.z;
+        float endX = mouth.x - 1.0f;
+        float endZ = mouth.y;
+        const int segments = 28;
+        for (int i = 0; i <= segments; ++i) {
+            float t = static_cast<float>(i) / segments;
+            float x = startX + (endX - startX) * t;
+            float bend = std::sin(t * 3.14159265f) * 3.0f;
+            float z = startZ + (endZ - startZ) * t + bend * (endX - startX > 12.0f ? 1.0f : 0.0f);
+            path.push_back({x, z});
+        }
+        // Heights follow the terrain but never flow uphill.
+        std::vector<float> heights;
+        float running = 1e9f;
+        for (const auto& point : path) {
+            float y = TerrainHeightAt(point.x, point.y) + 0.22f;
+            running = std::min(running, y);
+            heights.push_back(running);
+        }
+        uint32_t base = static_cast<uint32_t>(vertices.size());
+        for (size_t i = 0; i < path.size(); ++i) {
+            size_t prev = i == 0 ? 0 : i - 1;
+            size_t next = std::min(i + 1, path.size() - 1);
+            float dx = path[next].x - path[prev].x;
+            float dz = path[next].y - path[prev].y;
+            float length = std::max(0.001f, std::sqrt(dx * dx + dz * dz));
+            float perpX = -dz / length;
+            float perpZ = dx / length;
+            const float halfWidth = 0.85f;
+            for (float side : {-1.0f, 1.0f}) {
+                Vertex vertex{};
+                vertex.position = {path[i].x + perpX * halfWidth * side, heights[i],
+                                   path[i].y + perpZ * halfWidth * side};
+                vertex.normal = {0.0f, 1.0f, 0.0f};
+                vertex.color = {0.28f, 0.55f, 0.72f};
+                vertices.push_back(vertex);
+            }
+        }
+        for (size_t i = 0; i + 1 < path.size(); ++i) {
+            uint32_t a = base + static_cast<uint32_t>(i * 2);
+            indices.insert(indices.end(), {a, a + 2, a + 1, a + 1, a + 2, a + 3});
+        }
+    }
+    return CreateMeshBuffers(vertices, indices, g_streamVertexBuffer, g_streamIndexBuffer,
+                             g_streamIndexCount);
+}
+
 bool BuildGates() {
     XMFLOAT3 wood{0.45f, 0.32f, 0.20f};
     XMFLOAT3 darkWood{0.32f, 0.22f, 0.14f};
@@ -1804,6 +1874,9 @@ void Render() {
                                   &offset);
     g_context->IASetIndexBuffer(g_structureIndexBuffer.Get(), DXGI_FORMAT_R32_UINT, 0);
     g_context->DrawIndexed(g_structureIndexCount, 0, 0);
+    g_context->IASetVertexBuffers(0, 1, g_streamVertexBuffer.GetAddressOf(), &stride, &offset);
+    g_context->IASetIndexBuffer(g_streamIndexBuffer.Get(), DXGI_FORMAT_R32_UINT, 0);
+    g_context->DrawIndexed(g_streamIndexCount, 0, 0);
 
     // Bridge: pivots down once all three gates are open.
     constants.world = XMMatrixRotationZ(g_bridgeAngle)
@@ -1949,7 +2022,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
         failure = L"橋と展望デッキの作成に失敗しました。";
     } else if (!BuildWaterwheel()) {
         failure = L"水車の作成に失敗しました。";
-    } else if (!BuildBridge() || !BuildGates()) {
+    } else if (!BuildBridge() || !BuildGates() || !BuildStreams()) {
         failure = L"橋と水門の作成に失敗しました。";
     } else if (!BuildHud()) {
         failure = L"表示の作成に失敗しました。";
