@@ -870,6 +870,20 @@ bool BuildTrees() {
         if (nearRiver) {
             continue;
         }
+        // Keep the gates visible: no trees right beside them.
+        const float gateSpots[3][2] = {{-1.6f, -26.0f}, {-38.0f, 8.0f}, {7.8f, 30.0f}};
+        bool nearGate = false;
+        for (const auto& spot : gateSpots) {
+            float gx = x - spot[0];
+            float gz = z - spot[1];
+            if (gx * gx + gz * gz < 64.0f) {
+                nearGate = true;
+                break;
+            }
+        }
+        if (nearGate) {
+            continue;
+        }
         bool tooClose = false;
         for (const auto& point : placed) {
             float dx = x - point.x;
@@ -1361,13 +1375,16 @@ bool BuildGates() {
     AddBox(frameVertices, frameIndices, {0.0f, -0.35f, 0.6f}, {3.8f, 0.9f, 4.6f}, stone);
     AddBox(frameVertices, frameIndices, {0.0f, 0.16f, 0.6f}, {3.8f, 0.14f, 4.6f}, snow);
     // Channel running from the gate toward the river (+Z local).
-    AddBox(frameVertices, frameIndices, {-1.5f, 0.25f, 3.2f}, {0.3f, 0.9f, 6.4f}, wood);
-    AddBox(frameVertices, frameIndices, {1.5f, 0.25f, 3.2f}, {0.3f, 0.9f, 6.4f}, wood);
-    AddBox(frameVertices, frameIndices, {0.0f, -0.05f, 3.2f}, {2.7f, 0.18f, 6.4f},
-           {0.16f, 0.34f, 0.46f});
+    AddBox(frameVertices, frameIndices, {-1.5f, 0.85f, 3.2f}, {0.3f, 0.9f, 6.4f}, wood);
+    AddBox(frameVertices, frameIndices, {1.5f, 0.85f, 3.2f}, {0.3f, 0.9f, 6.4f}, wood);
+    AddBox(frameVertices, frameIndices, {0.0f, 0.55f, 3.2f}, {2.7f, 0.18f, 6.4f},
+           {0.25f, 0.55f, 0.72f});
+    // Posts holding the flume up where the slope falls away.
+    AddBox(frameVertices, frameIndices, {-1.3f, -0.2f, 5.6f}, {0.28f, 1.6f, 0.28f}, wood);
+    AddBox(frameVertices, frameIndices, {1.3f, -0.2f, 5.6f}, {0.28f, 1.6f, 0.28f}, wood);
     // Small pond behind the gate (-Z local).
-    AddBox(frameVertices, frameIndices, {0.0f, 0.02f, -2.6f}, {3.4f, 0.16f, 3.2f},
-           {0.30f, 0.48f, 0.60f});
+    AddBox(frameVertices, frameIndices, {0.0f, 0.30f, -2.6f}, {3.4f, 0.16f, 3.2f},
+           {0.35f, 0.58f, 0.72f});
     if (!CreateMeshBuffers(frameVertices, frameIndices, g_gateFrameVertexBuffer,
                            g_gateFrameIndexBuffer, g_gateFrameIndexCount)) {
         return false;
@@ -1434,7 +1451,7 @@ void DrawHud() {
             const char* rows = glyph(c);
             for (int row = 0; row < 7; ++row) {
                 for (int col = 0; col < 5; ++col) {
-                    if (rows[row * 5 + col] == '#') {
+                    if (rows[row * 5 + (4 - col)] == '#') {
                         addQuad(cursor + col * pixel, y - row * pixel, pixel * 0.92f,
                                 pixel * 0.92f, color, 1.0f);
                     }
