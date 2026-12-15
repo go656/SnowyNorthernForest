@@ -1078,12 +1078,12 @@ bool BuildStructures() {
     // sunk into the slope so they do not float.
     g_gates[0].position = {south.x - 4.5f,
                            TerrainHeightAt(south.x - 4.5f, south.y) - 0.7f, south.y};
-    g_gates[0].yaw = 1.5707963f;
+    g_gates[0].yaw = 2.0f;
     g_gates[1].position = {-38.0f, TerrainHeightAt(-38.0f, 8.0f) - 0.7f, 8.0f};
-    g_gates[1].yaw = 1.5707963f;
+    g_gates[1].yaw = 1.9f;
     g_gates[2].position = {north.x - 4.5f,
                            TerrainHeightAt(north.x - 4.5f, north.y) - 0.7f, north.y};
-    g_gates[2].yaw = 1.5707963f;
+    g_gates[2].yaw = 2.0f;
 
     std::vector<Vertex> vertices;
     std::vector<uint32_t> indices;
@@ -1378,11 +1378,11 @@ bool BuildStreams() {
         return best;
     };
     for (const auto& gate : g_gates) {
-        XMFLOAT2 mouth = riverPointNearZ(gate.position.z);
+        XMFLOAT2 mouth = riverPointNearZ(gate.position.z - 7.0f);
         // Path: flume end, then a gentle S-curve to the river bank.
         std::vector<XMFLOAT2> path;
-        float startX = gate.position.x + 5.5f;
-        float startZ = gate.position.z;
+        float startX = gate.position.x + std::sin(gate.yaw) * 5.5f;
+        float startZ = gate.position.z + std::cos(gate.yaw) * 5.5f;
         float endX = mouth.x - 1.0f;
         float endZ = mouth.y;
         const int segments = 28;
