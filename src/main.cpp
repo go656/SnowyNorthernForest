@@ -1076,14 +1076,14 @@ bool BuildStructures() {
     XMFLOAT2 north = riverPointNearZ(30.0f);
     // Gates sit on the west bank with their channel running down to the river,
     // sunk into the slope so they do not float.
-    g_gates[0].position = {south.x - 7.5f,
-                           TerrainHeightAt(south.x - 7.5f, south.y) - 0.7f, south.y};
-    g_gates[0].yaw = 2.35f;
+    // River gates stand in the middle of the river, board across the flow,
+    // channel pointing downstream (south).
+    g_gates[0].position = {south.x, TerrainHeightAt(south.x, south.y) + 0.1f, south.y};
+    g_gates[0].yaw = 3.14159265f;
     g_gates[1].position = {-38.0f, TerrainHeightAt(-38.0f, 8.0f) - 0.7f, 8.0f};
     g_gates[1].yaw = 1.9f;
-    g_gates[2].position = {north.x - 7.5f,
-                           TerrainHeightAt(north.x - 7.5f, north.y) - 0.7f, north.y};
-    g_gates[2].yaw = 2.35f;
+    g_gates[2].position = {north.x, TerrainHeightAt(north.x, north.y) + 0.1f, north.y};
+    g_gates[2].yaw = 3.14159265f;
 
     std::vector<Vertex> vertices;
     std::vector<uint32_t> indices;
@@ -1378,6 +1378,9 @@ bool BuildStreams() {
         return best;
     };
     for (const auto& gate : g_gates) {
+        if (gate.yaw > 3.0f) {
+            continue;  // river gates already stand in the river
+        }
         XMFLOAT2 mouth = riverPointNearZ(gate.position.z - 7.0f);
         // Path: flume end, then a gentle S-curve to the river bank.
         std::vector<XMFLOAT2> path;
