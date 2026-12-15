@@ -84,6 +84,7 @@ ComPtr<ID3D11Buffer> g_gateBoardIndexBuffer;
 UINT g_gateBoardIndexCount = 0;
 struct SluiceGate {
     XMFLOAT3 position;
+    float yaw = 0.0f;  // local +Z (the channel) points toward the river
     float openAmount = 0.0f;  // 0 closed, 1 open
     bool opened = false;
 };
@@ -1056,9 +1057,16 @@ bool BuildStructures() {
     };
     XMFLOAT2 south = riverPointNearZ(-26.0f);
     XMFLOAT2 north = riverPointNearZ(30.0f);
-    g_gates[0].position = {south.x - 6.0f, TerrainHeightAt(south.x - 6.0f, south.y), south.y};
-    g_gates[1].position = {-38.0f, TerrainHeightAt(-38.0f, 8.0f), 8.0f};
-    g_gates[2].position = {north.x - 6.0f, TerrainHeightAt(north.x - 6.0f, north.y), north.y};
+    // Gates sit on the west bank with their channel running down to the river,
+    // sunk into the slope so they do not float.
+    g_gates[0].position = {south.x - 4.5f,
+                           TerrainHeightAt(south.x - 4.5f, south.y) - 0.7f, south.y};
+    g_gates[0].yaw = 1.5707963f;
+    g_gates[1].position = {-38.0f, TerrainHeightAt(-38.0f, 8.0f) - 0.7f, 8.0f};
+    g_gates[1].yaw = 1.5707963f;
+    g_gates[2].position = {north.x - 4.5f,
+                           TerrainHeightAt(north.x - 4.5f, north.y) - 0.7f, north.y};
+    g_gates[2].yaw = 1.5707963f;
 
     std::vector<Vertex> vertices;
     std::vector<uint32_t> indices;
@@ -1348,8 +1356,18 @@ bool BuildGates() {
     AddBox(frameVertices, frameIndices, {1.1f, 1.1f, 0.0f}, {0.35f, 2.6f, 0.35f}, darkWood);
     AddBox(frameVertices, frameIndices, {0.0f, 2.5f, 0.0f}, {2.9f, 0.35f, 0.45f}, wood);
     AddBox(frameVertices, frameIndices, {0.0f, 2.75f, 0.0f}, {2.9f, 0.12f, 0.5f}, snow);
-    AddBox(frameVertices, frameIndices, {-1.5f, 0.25f, 1.6f}, {0.3f, 0.7f, 3.6f}, wood);
-    AddBox(frameVertices, frameIndices, {1.5f, 0.25f, 1.6f}, {0.3f, 0.7f, 3.6f}, wood);
+    // Stone platform the gate stands on, embedded in the slope.
+    XMFLOAT3 stone{0.38f, 0.40f, 0.44f};
+    AddBox(frameVertices, frameIndices, {0.0f, -0.35f, 0.6f}, {3.8f, 0.9f, 4.6f}, stone);
+    AddBox(frameVertices, frameIndices, {0.0f, 0.16f, 0.6f}, {3.8f, 0.14f, 4.6f}, snow);
+    // Channel running from the gate toward the river (+Z local).
+    AddBox(frameVertices, frameIndices, {-1.5f, 0.25f, 3.2f}, {0.3f, 0.9f, 6.4f}, wood);
+    AddBox(frameVertices, frameIndices, {1.5f, 0.25f, 3.2f}, {0.3f, 0.9f, 6.4f}, wood);
+    AddBox(frameVertices, frameIndices, {0.0f, -0.05f, 3.2f}, {2.7f, 0.18f, 6.4f},
+           {0.16f, 0.34f, 0.46f});
+    // Small pond behind the gate (-Z local).
+    AddBox(frameVertices, frameIndices, {0.0f, 0.02f, -2.6f}, {3.4f, 0.16f, 3.2f},
+           {0.30f, 0.48f, 0.60f});
     if (!CreateMeshBuffers(frameVertices, frameIndices, g_gateFrameVertexBuffer,
                            g_gateFrameIndexBuffer, g_gateFrameIndexCount)) {
         return false;
@@ -1785,8 +1803,9 @@ void Render() {
 
     // Sluice gates: frame stays, board rises as it opens.
     for (const auto& gate : g_gates) {
-        constants.world = XMMatrixTranslation(gate.position.x, gate.position.y,
-                                              gate.position.z);
+        constants.world = XMMatrixRotationY(gate.yaw)
+                          * XMMatrixTranslation(gate.position.x, gate.position.y,
+                                                gate.position.z);
         if (SUCCEEDED(g_context->Map(g_constantBuffer.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0,
                                      &mapped))) {
             memcpy(mapped.pData, &constants, sizeof(constants));
@@ -1796,9 +1815,10 @@ void Render() {
                                       &offset);
         g_context->IASetIndexBuffer(g_gateFrameIndexBuffer.Get(), DXGI_FORMAT_R32_UINT, 0);
         g_context->DrawIndexed(g_gateFrameIndexCount, 0, 0);
-        constants.world = XMMatrixTranslation(gate.position.x,
-                                              gate.position.y + gate.openAmount * 1.5f,
-                                              gate.position.z);
+        constants.world = XMMatrixRotationY(gate.yaw)
+                          * XMMatrixTranslation(gate.position.x,
+                                                gate.position.y + gate.openAmount * 1.5f,
+                                                gate.position.z);
         if (SUCCEEDED(g_context->Map(g_constantBuffer.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0,
                                      &mapped))) {
             memcpy(mapped.pData, &constants, sizeof(constants));
