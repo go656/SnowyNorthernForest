@@ -1422,7 +1422,9 @@ bool BuildStreams() {
         }
         for (size_t i = 0; i + 1 < path.size(); ++i) {
             uint32_t a = base + static_cast<uint32_t>(i * 2);
-            indices.insert(indices.end(), {a, a + 2, a + 1, a + 1, a + 2, a + 3});
+            // Winding matches the terrain (geometric normal up), so the
+            // stream is not back-face culled when seen from above.
+            indices.insert(indices.end(), {a, a + 1, a + 2, a + 1, a + 3, a + 2});
         }
     }
     return CreateMeshBuffers(vertices, indices, g_streamVertexBuffer, g_streamIndexBuffer,
