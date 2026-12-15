@@ -1592,7 +1592,10 @@ bool BuildWaterfall() {
     // A curved sheet falling from the cliff gap into the river's north end.
     const int rows = 17;
     const int columns = 9;
-    const float halfWidth = 4.2f;
+    // The cliff gap and the river below are about 7m wide; the fall is a
+    // little narrower at the lip and spreads slightly as it drops.
+    const float topHalfWidth = 2.7f;
+    const float bottomHalfWidth = 3.4f;
     // Match the top to the cliff lip: sample the terrain just north of the gap.
     auto terrainHeightAt = [](float worldX, float worldZ) {
         int px = static_cast<int>((worldX / kWorldWidth + 0.5f) * (g_heightmapWidth - 1));
@@ -1611,6 +1614,7 @@ bool BuildWaterfall() {
         for (int column = 0; column < columns; ++column) {
             float across = -1.0f + 2.0f * column / (columns - 1);
             Vertex vertex{};
+            float halfWidth = topHalfWidth + (bottomHalfWidth - topHalfWidth) * fall;
             vertex.position = {g_riverStart.x + across * halfWidth, y,
                                z + (1.0f - across * across) * 0.4f};
             vertex.normal = {0.0f, 0.0f, -1.0f};
