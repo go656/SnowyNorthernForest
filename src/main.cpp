@@ -570,7 +570,60 @@ bool BuildRiver() {
         centre = curve;
     }
 
-    const float halfWidth = 3.2f;
+    // Width follows the valley: scan sideways from the centreline until
+    // the terrain rises above the water, so wide, flat stretches get a
+    // broad river and tight stretches stay narrow. Each bank is measured
+    // separately, so the river is not always symmetric.
+    auto terrainHeightAt = [](float worldX, float worldZ) {
+        int px = static_cast<int>((worldX / kWorldWidth + 0.5f) * (g_heightmapWidth - 1));
+        int py = static_cast<int>((0.5f - worldZ / kWorldDepth) * (g_heightmapHeight - 1));
+        return SampleHeight(g_heights, g_heightmapWidth, g_heightmapHeight, px, py);
+    };
+    struct BankWidths { float left; float right; };
+    std::vector<BankWidths> widths;
+    widths.reserve(centre.size());
+    for (size_t i = 0; i < centre.size(); ++i) {
+        const CentrePoint& before = centre[i > 0 ? i - 1 : i];
+        const CentrePoint& after = centre[std::min(i + 1, centre.size() - 1)];
+        float dirX = after.x - before.x;
+        float dirZ = after.z - before.z;
+        float dirLength = std::sqrt(dirX * dirX + dirZ * dirZ);
+        float perpX = dirLength > 0.0f ? -dirZ / dirLength : 1.0f;
+        float perpZ = dirLength > 0.0f ? dirX / dirLength : 0.0f;
+        auto bankDistance = [&](float sign) {
+            for (float distance = 0.5f; distance <= 5.0f; distance += 0.1f) {
+                float x = centre[i].x + perpX * sign * distance;
+                float z = centre[i].z + perpZ * sign * distance;
+                if (terrainHeightAt(x, z) > centre[i].y + 0.05f) {
+                    // A little past the shoreline, pulled slightly back
+                    // in, and kept within a sane range.
+                    return std::clamp((distance + 0.2f) * 0.95f, 2.2f, 3.9f);
+                }
+            }
+            return 3.9f;  // no bank found: use the widest width
+        };
+        widths.push_back({bankDistance(-1.0f), bankDistance(1.0f)});
+    }
+    // Smooth the widths along the river so the banks do not jump in and
+    // out from one row to the next.
+    for (int pass = 0; pass < 3; ++pass) {
+        std::vector<BankWidths> smoothed = widths;
+        const int radius = 24;
+        for (size_t i = 0; i < widths.size(); ++i) {
+            float left = 0.0f;
+            float right = 0.0f;
+            for (int offset = -radius; offset <= radius; ++offset) {
+                int index = std::clamp(static_cast<int>(i) + offset, 0,
+                                       static_cast<int>(widths.size()) - 1);
+                left += widths[static_cast<size_t>(index)].left;
+                right += widths[static_cast<size_t>(index)].right;
+            }
+            float count = static_cast<float>(2 * radius + 1);
+            smoothed[i] = {left / count, right / count};
+        }
+        widths = smoothed;
+    }
+
     const int columns = 7;  // enough vertices across for visible waves
     std::vector<Vertex> vertices;
     for (size_t i = 0; i < centre.size(); ++i) {
@@ -585,9 +638,10 @@ bool BuildRiver() {
         float perpZ = dirLength > 0.0f ? dirX / dirLength : 0.0f;
         for (int column = 0; column < columns; ++column) {
             float across = -1.0f + 2.0f * column / (columns - 1);
+            float sideWidth = across < 0.0f ? widths[i].left : widths[i].right;
             Vertex vertex{};
-            vertex.position = {centre[i].x + perpX * across * halfWidth, centre[i].y,
-                               centre[i].z + perpZ * across * halfWidth};
+            vertex.position = {centre[i].x + perpX * across * sideWidth, centre[i].y,
+                               centre[i].z + perpZ * across * sideWidth};
             vertex.normal = {0.0f, 1.0f, 0.0f};
             vertex.color = {across, along, 0.0f};
             vertices.push_back(vertex);
