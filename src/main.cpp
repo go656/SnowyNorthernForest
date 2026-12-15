@@ -1780,6 +1780,7 @@ void UpdateCamera(float deltaTime) {
     if (GetAsyncKeyState('D') & 0x8000) { move.x += right.x; move.y += right.y; }
     if (GetAsyncKeyState('A') & 0x8000) { move.x -= right.x; move.y -= right.y; }
     float moveLength = std::sqrt(move.x * move.x + move.y * move.y);
+    XMFLOAT3 previousPosition = g_playerPosition;
     if (moveLength > 0.0f) {
         move.x /= moveLength;
         move.y /= moveLength;
@@ -1789,7 +1790,40 @@ void UpdateCamera(float deltaTime) {
                                         -43.0f, 43.0f);
         g_playerYaw = std::atan2(move.x, move.y);
     }
-    g_playerPosition.y = TerrainHeightAt(g_playerPosition.x, g_playerPosition.z);
+    // The river is too deep and fast to wade: it can only be crossed on
+    // the lowered bridge. The banks stay reachable so the river gates
+    // can still be opened from the shore.
+    auto riverDistance = [](float x, float z) {
+        float best = 1e9f;
+        for (const auto& point : g_riverCentre) {
+            float dx = x - point.x;
+            float dz = z - point.y;
+            best = std::min(best, dx * dx + dz * dz);
+        }
+        return std::sqrt(best);
+    };
+    bool onBridge = g_bridgeAngle < 0.03f
+                    && std::abs(g_playerPosition.z - g_bridgeCentre.z) < 2.2f
+                    && g_playerPosition.x > g_bridgeCentre.x - 8.5f
+                    && g_playerPosition.x < g_bridgeCentre.x + 8.5f;
+    if (!onBridge && riverDistance(g_playerPosition.x, g_playerPosition.z) < 3.0f) {
+        // Slide along the bank instead of stopping dead.
+        if (riverDistance(g_playerPosition.x, previousPosition.z) >= 3.0f) {
+            g_playerPosition.z = previousPosition.z;
+        } else if (riverDistance(previousPosition.x, g_playerPosition.z) >= 3.0f) {
+            g_playerPosition.x = previousPosition.x;
+        } else {
+            g_playerPosition.x = previousPosition.x;
+            g_playerPosition.z = previousPosition.z;
+        }
+        onBridge = g_bridgeAngle < 0.03f
+                   && std::abs(g_playerPosition.z - g_bridgeCentre.z) < 2.2f
+                   && g_playerPosition.x > g_bridgeCentre.x - 8.5f
+                   && g_playerPosition.x < g_bridgeCentre.x + 8.5f;
+    }
+    g_playerPosition.y = onBridge
+        ? g_bridgeCentre.y + 0.2f
+        : TerrainHeightAt(g_playerPosition.x, g_playerPosition.z);
 
     // Sluice gates: press E nearby to open. Flow rises with each gate.
     int openCount = 0;
